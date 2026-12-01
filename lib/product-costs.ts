@@ -2,7 +2,7 @@ import { getDb } from "@/lib/mongo";
 
 // Purchase costs are kept out of the public products collection, which is
 // serialized into storefront pages and customer-facing API responses.
-const COSTS = "product_costs";
+export const COSTS = "product_costs";
 
 type CostDocument = {
   _id: string; // Product id

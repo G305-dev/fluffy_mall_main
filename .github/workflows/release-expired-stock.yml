@@ -1,0 +1,31 @@
+name: Release expired stock reservations
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-expired-stock
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Call the stock release endpoint
+        shell: bash
+        env:
+          RELEASE_ENDPOINT: ${{ vars.STOCK_RELEASE_ENDPOINT }}
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$RELEASE_ENDPOINT" || { echo "::error::Set the STOCK_RELEASE_ENDPOINT Actions variable."; exit 1; }
+          test -n "$CRON_SECRET" || { echo "::error::Set the CRON_SECRET Actions secret."; exit 1; }
+          curl --fail --silent --show-error --max-time 240 \
+            --request POST \
+            --header "Authorization: Bearer ${CRON_SECRET}" \
+            "$RELEASE_ENDPOINT"

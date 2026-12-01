@@ -115,7 +115,31 @@ export default function OrderPage() {
         <StatusBadge status={order.status} />
       </div>
 
-      {order.payment.status === "paid" && (
+      {/*
+        A payment that could not be matched to stock is never silently
+        confirmed. The customer is told plainly that our team will be in touch.
+      */}
+      {order.review?.state === "needs_review" && (
+        <div className="mt-5 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-200">
+          <p className="font-semibold">We&apos;re checking your payment</p>
+          <p className="mt-1">
+            Your payment reached us, but the items sold out before it was confirmed. Our team
+            will contact you to arrange a refund or a replacement. No further payment is needed.
+          </p>
+        </div>
+      )}
+
+      {order.review?.state === "refund_pending" && (
+        <div className="mt-5 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-200">
+          <p className="font-semibold">Refund in progress</p>
+          <p className="mt-1">
+            This order was cancelled after payment. Our team is processing your refund and will
+            confirm it with you.
+          </p>
+        </div>
+      )}
+
+      {order.payment.status === "paid" && order.review?.state !== "needs_review" && (
         <div className="mt-5 rounded-2xl bg-emerald-50 p-4 text-sm text-emerald-900 ring-1 ring-emerald-200">
           <p className="font-semibold">
             Payment confirmed
@@ -130,6 +154,17 @@ export default function OrderPage() {
       {order.payment.status === "pending" && (
         <div className="mt-5 rounded-2xl bg-amber-50 p-4 text-sm text-amber-900 ring-1 ring-amber-200">
           <p>{paymentMessage}</p>
+
+          {order.reservationExpiresAt && (
+            <p className="mt-2 text-xs text-amber-900/80">
+              Your items are held for you until{" "}
+              {new Date(order.reservationExpiresAt).toLocaleTimeString("en-NG", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+              . After that they may be released for other shoppers.
+            </p>
+          )}
 
           <Link
             href={paymentUrl}

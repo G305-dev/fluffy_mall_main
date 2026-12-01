@@ -1,7 +1,7 @@
 "use client";
 
 import { useCart } from "@/components/CartProvider";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { Order } from "@/lib/types";
 import { naira } from "@/lib/format";
@@ -16,6 +16,31 @@ declare global {
   }
 }
 
+/*
+ * Payment screen.
+ *
+ * The stock for this order is already held. If the customer leaves without
+ * paying, the hold is released explicitly (so the units go back on sale at
+ * once) or expires on its own after the checkout window.
+ *
+ * Nothing on this page can mark an order paid. Only /api/paystack/verify and
+ * the signed webhook do that, after checking with Paystack and settling the
+ * stock hold.
+ */
+
+function remainingLabel(expiresAt?: string): { expired: boolean; label: string } {
+  if (!expiresAt) return { expired: false, label: "" };
+  const ms = new Date(expiresAt).getTime() - Date.now();
+  if (Number.isNaN(ms)) return { expired: false, label: "" };
+  if (ms <= 0) return { expired: true, label: "The hold on these items has expired." };
+  const minutes = Math.floor(ms / 60000);
+  const seconds = Math.floor((ms % 60000) / 1000);
+  return {
+    expired: false,
+    label: `Items held for ${minutes}:${String(seconds).padStart(2, "0")}`,
+  };
+}
+
 export default function PaystackPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
@@ -25,21 +50,34 @@ export default function PaystackPage() {
   const [loadError, setLoadError] = useState("");
   const [payError, setPayError] = useState("");
   const [scriptReady, setScriptReady] = useState(false);
+  const [remaining, setRemaining] = useState<{ expired: boolean; label: string }>({
+    expired: false,
+    label: "",
+  });
   const scriptRequested = useRef(false);
 
   const liveMode = Boolean(PAYSTACK_PUBLIC_KEY);
 
   useEffect(() => {
     fetch(`/api/orders/${params.id}`)
-      .then(async (r) => {
-        const d = await r.json();
-        if (!r.ok) throw new Error(d.error || "Could not load this order.");
-        setOrder(d.order);
+      .then(async (response) => {
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Could not load this order.");
+        setOrder(data.order);
+        setRemaining(remainingLabel(data.order?.reservationExpiresAt));
       })
-      .catch((err) => setLoadError(err.message));
+      .catch((error) => setLoadError(error.message));
   }, [params.id]);
 
-  // Load Paystack's inline script only in live mode.
+  // Keep the countdown honest without a round trip.
+  useEffect(() => {
+    if (!order?.reservationExpiresAt) return;
+    const timer = setInterval(() => {
+      setRemaining(remainingLabel(order.reservationExpiresAt));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [order?.reservationExpiresAt]);
+
   useEffect(() => {
     if (!liveMode || scriptRequested.current) return;
     scriptRequested.current = true;
@@ -55,6 +93,27 @@ export default function PaystackPage() {
       setPayError("Could not load Paystack. Check your connection and refresh.");
     document.body.appendChild(script);
   }, [liveMode]);
+
+  /** Release the held units because the customer is leaving without paying. */
+  const abandon = useCallback(
+    async (then?: () => void) => {
+      if (!order) {
+        if (then) then();
+        return;
+      }
+      try {
+        await fetch(`/api/orders/${order.id}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "abandon" }),
+        });
+      } catch {
+        // The hold expires on its own even if this call never lands.
+      }
+      if (then) then();
+    },
+    [order]
+  );
 
   if (loadError) {
     return (
@@ -72,6 +131,8 @@ export default function PaystackPage() {
   }
 
   if (!order) return <p className="p-10 text-center">Starting Paystack…</p>;
+
+  const paid = order.payment.status === "paid";
 
   /* ---------- LIVE mode: real Paystack inline popup ---------- */
   function payLive() {
@@ -93,7 +154,7 @@ export default function PaystackPage() {
         ],
       },
       callback: (response: { reference: string }) => {
-        // Verify on the server before trusting the result.
+        // The server asks Paystack what happened before changing anything.
         fetch("/api/paystack/verify", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -101,16 +162,13 @@ export default function PaystackPage() {
         })
           .then(async (r) => {
             const d = await r.json();
-            if (!r.ok) {
-  throw new Error(d.error || "Verification failed");
-}
-
-clear();
-router.push(`/order/${order.id}`);
+            if (!r.ok) throw new Error(d.error || "Verification failed");
+            clear();
+            router.push(`/order/${order.id}`);
           })
-          .catch((err) => {
+          .catch((error) => {
             setPayError(
-              `${err.message} — if you were debited, your payment will be confirmed automatically; contact us with reference ${response.reference}.`
+              `${error.message} — if you were debited, your payment will be confirmed automatically; contact us with reference ${response.reference}.`
             );
             setBusy(false);
           });
@@ -120,22 +178,6 @@ router.push(`/order/${order.id}`);
       },
     });
     handler.openIframe();
-  }
-
-  /* ---------- DEMO mode: no keys configured ---------- */
-  async function payDemo(success: boolean) {
-    if (!order) return;
-    setBusy(true);
-    await fetch(`/api/orders/${order.id}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        action: success ? "paystack_success" : "paystack_failed",
-        reference: `PSK-${order.id}`,
-      }),
-    });
-    clear();
-router.push(`/order/${order.id}`);
   }
 
   return (
@@ -149,60 +191,84 @@ router.push(`/order/${order.id}`);
           {order.customer.email || order.customer.phone} · {order.id}
         </p>
 
-        {liveMode ? (
-          <>
-            <p className="mt-6 rounded-2xl bg-cream-100 p-4 text-xs leading-relaxed text-cocoa-700">
-              You&apos;ll pay securely in the Paystack window — card, bank transfer or USSD.
-              Your card details never touch our servers.
-            </p>
-            {payError && <p className="mt-4 text-sm text-rose-700">{payError}</p>}
-            <div className="mt-6 grid gap-2">
-              <button
-                disabled={busy || !scriptReady}
-                onClick={payLive}
-                className="rounded-full bg-[#0ba4db] py-3 text-sm font-semibold text-white disabled:opacity-60"
-              >
-                {busy ? "Waiting for Paystack…" : scriptReady ? "Pay with card / transfer / USSD" : "Loading Paystack…"}
-              </button>
-              <button
-  disabled={busy}
-  onClick={() => router.push("/cart")}
-  className="rounded-full py-3 text-sm ring-1 ring-stone-200"
->
-  Modify cart
-</button>
-            </div>
-          </>
+        {paid ? (
+          <div className="mt-6 rounded-2xl bg-emerald-50 p-4 text-center text-sm text-emerald-800">
+            This order is already paid.{" "}
+            <button onClick={() => router.push(`/order/${order.id}`)} className="font-semibold underline">
+              View the order
+            </button>
+          </div>
         ) : (
           <>
-            <p className="mt-6 rounded-2xl bg-cream-100 p-4 text-xs leading-relaxed text-cocoa-700">
-              Demo mode: live Paystack keys are not configured in this environment. Completing
-              payment here marks the order paid the same way a verified webhook would. Connect
-              keys via <code>PAYSTACK_SECRET_KEY</code> and{" "}
-              <code>NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY</code>.
-            </p>
-            <div className="mt-6 grid gap-2">
-              <button
-                disabled={busy}
-                onClick={() => payDemo(true)}
-                className="rounded-full bg-[#0ba4db] py-3 text-sm font-semibold text-white"
+            {remaining.label && (
+              <p
+                className={`mt-4 rounded-xl px-3 py-2 text-center text-xs font-medium ${
+                  remaining.expired
+                    ? "bg-amber-50 text-amber-800"
+                    : "bg-cream-100 text-cocoa-700"
+                }`}
               >
-                Pay with card / transfer / USSD
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => payDemo(false)}
-                className="rounded-full py-3 text-sm ring-1 ring-stone-200"
-              >
-                Simulate failed payment
-              </button>
-            </div>
+                {remaining.label}
+              </p>
+            )}
+
+            {remaining.expired && (
+              <p className="mt-2 text-center text-xs text-stone-500">
+                You can still pay — if the items are still available your order completes
+                normally, otherwise our team will contact you.
+              </p>
+            )}
+
+            {liveMode ? (
+              <>
+                <p className="mt-6 rounded-2xl bg-cream-100 p-4 text-xs leading-relaxed text-cocoa-700">
+                  You&apos;ll pay securely in the Paystack window — card, bank transfer or USSD.
+                  Your card details never touch our servers.
+                </p>
+                {payError && <p className="mt-4 text-sm text-rose-700">{payError}</p>}
+                <div className="mt-6 grid gap-2">
+                  <button
+                    disabled={busy || !scriptReady}
+                    onClick={payLive}
+                    className="rounded-full bg-[#0ba4db] py-3 text-sm font-semibold text-white disabled:opacity-60"
+                  >
+                    {busy
+                      ? "Waiting for Paystack…"
+                      : scriptReady
+                        ? "Pay with card / transfer / USSD"
+                        : "Loading Paystack…"}
+                  </button>
+                  <button
+                    disabled={busy}
+                    onClick={() => abandon(() => router.push("/cart"))}
+                    className="rounded-full py-3 text-sm ring-1 ring-stone-200"
+                  >
+                    Modify cart
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="mt-6 rounded-2xl bg-amber-50 p-4 text-xs leading-relaxed text-amber-900">
+                  <strong>Payment is not configured in this environment.</strong> Live Paystack
+                  keys are not set, so this order cannot be paid from the website. Your items are
+                  held for 30 minutes and then released. Add{" "}
+                  <code>PAYSTACK_SECRET_KEY</code> and{" "}
+                  <code>NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY</code> to accept payment.
+                </p>
+                <div className="mt-6 grid gap-2">
+                  <button
+                    disabled={busy}
+                    onClick={() => abandon(() => router.push("/cart"))}
+                    className="rounded-full py-3 text-sm ring-1 ring-stone-200"
+                  >
+                    Back to cart
+                  </button>
+                </div>
+              </>
+            )}
           </>
         )}
-
-        <p className="mt-4 text-center text-[11px] text-stone-400">
-          Secured by Paystack · Fluffy&apos;n&apos;Yummy Concepts
-        </p>
       </div>
     </div>
   );

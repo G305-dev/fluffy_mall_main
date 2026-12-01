@@ -8,7 +8,8 @@ import StatusBadge from "@/components/StatusBadge";
 export const metadata = { title: "Order history" };
 
 export default async function OrderHistoryPage() {
-  const session = readCustomerSession(cookies().get(CUSTOMER_COOKIE)?.value);
+  const cookieStore = await cookies();
+  const session = readCustomerSession(cookieStore.get(CUSTOMER_COOKIE)?.value);
 
   if (!session) {
     return (

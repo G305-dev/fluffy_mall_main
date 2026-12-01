@@ -6,6 +6,9 @@ export const PRODUCT_COLUMNS = [
   "stock", "image_urls", "short", "description", "delivery_note",
   "featured", "bestseller", "variants_json",
   "barcode", "unit", "product_type", "purchase_cost",
+  // Appended last on purpose: a file without this column still imports, and a
+  // file with the old column order still lines up.
+  "low_stock_threshold",
 ] as const;
 
 export type ProductColumn = (typeof PRODUCT_COLUMNS)[number];
@@ -36,6 +39,7 @@ const ALIASES: Record<ProductColumn, string[]> = {
   unit: ["unit", "measurement_unit"],
   product_type: ["product_type", "type"],
   purchase_cost: ["purchase_cost", "cost_price", "buying_price"],
+  low_stock_threshold: ["low_stock_threshold", "low_stock", "stock_alert_threshold", "reorder_level"],
 };
 
 function normalizeHeader(value: string) {
@@ -159,6 +163,10 @@ function exportFields(product: Product, purchaseCost?: number): string[] {
     product.unit || "pcs",
     product.productType || (product.variants.length ? "variable" : "standard"),
     purchaseCost === undefined ? "" : String(purchaseCost),
+    // Blank means "not configured", which falls back to the five-unit default.
+    product.lowStockThreshold === undefined || product.lowStockThreshold === null
+      ? ""
+      : String(product.lowStockThreshold),
   ];
 }
 

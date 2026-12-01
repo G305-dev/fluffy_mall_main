@@ -102,25 +102,28 @@ export function generateStaticParams() {
 export async function generateMetadata({
   params,
 }: {
-  params: { category: string };
+  params: Promise<{ category: string }>;
 }) {
-  const category = (await getAdminCategories()).find((item) => item.slug === params.category);
-  return { title: category?.name || categoryName(params.category) };
+  const { category: categorySlug } = await params;
+  const category = (await getAdminCategories()).find((item) => item.slug === categorySlug);
+  return { title: category?.name || categoryName(categorySlug) };
 }
 
 export default async function CategoryPage({
   params,
   searchParams,
 }: {
-  params: {
+  params: Promise<{
     category: string;
-  };
-  searchParams: {
+  }>;
+  searchParams: Promise<{
     subcategory?: string;
-  };
+  }>;
 }) {
+  const routeParams = await params;
+  const query = await searchParams;
   const category = (await getAdminCategories()).find(
-    (item) => item.slug === params.category
+    (item) => item.slug === routeParams.category
   );
 
   /*
@@ -128,12 +131,12 @@ export default async function CategoryPage({
    * The live shop has no subcategory navigation or filtering.
    */
   const legacySubcategory = normalizeLegacyValue(
-    searchParams.subcategory || ""
+    query.subcategory || ""
   );
 
   if (
     legacySubcategory &&
-    (!category || params.category === "cookware")
+    (!category || routeParams.category === "cookware")
   ) {
     const destination =
       LEGACY_SUBCATEGORY_REDIRECTS[
@@ -145,14 +148,14 @@ export default async function CategoryPage({
     }
   }
 
-  if (category && searchParams.subcategory) {
+  if (category && query.subcategory) {
     redirect(`/shop/${category.slug}`);
   }
 
   if (!category) {
     const oldParent =
       LEGACY_PARENT_REDIRECTS[
-        params.category
+        routeParams.category
       ];
 
     if (oldParent) {

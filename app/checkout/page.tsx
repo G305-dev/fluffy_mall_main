@@ -2,6 +2,7 @@
 
 import {
   useEffect,
+  useRef,
   useMemo,
   useState,
 } from "react";
@@ -143,6 +144,18 @@ export default function CheckoutPage() {
 
   const [busy, setBusy] =
     useState(false);
+
+  /*
+   * One key per checkout attempt. It is created when the page mounts and
+   * kept for every retry of *this* checkout, so a network retry cannot
+   * place a second order or take a second hold. A genuinely new checkout
+   * (a fresh page load) gets a fresh key.
+   */
+  const checkoutKey = useRef<string>(
+    typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `ck-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  );
 
   const [error, setError] =
     useState("");
@@ -487,6 +500,7 @@ export default function CheckoutPage() {
             items,
             fulfilment,
             method,
+            checkoutKey: checkoutKey.current,
           }),
         }
       );

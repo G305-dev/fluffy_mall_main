@@ -61,6 +61,17 @@ export default function ProductEditor({
   const [stock, setStock] =
     useState(product.stock);
 
+  /*
+   * Alert level for this product. Blank means "use the default of five",
+   * which keeps existing products behaving exactly as before.
+   */
+  const [lowStockThreshold, setLowStockThreshold] =
+    useState<string>(
+      product.lowStockThreshold === undefined || product.lowStockThreshold === null
+        ? ""
+        : String(product.lowStockThreshold)
+    );
+
   const [purchaseCost, setPurchaseCost] = useState(
     initialPurchaseCost === undefined ? "" : String(initialPurchaseCost)
   );
@@ -219,6 +230,8 @@ export default function ProductEditor({
             id: product.id,
             price,
             stock,
+            lowStockThreshold:
+              lowStockThreshold.trim() === "" ? null : lowStockThreshold.trim(),
             purchaseCost: purchaseCost.trim() ? Number(purchaseCost) : undefined,
             unit,
             name: name.trim(),
@@ -749,6 +762,19 @@ export default function ProductEditor({
                 )
               }
               className="mt-1 w-full rounded-lg border border-cream-300 px-2 py-1.5 text-sm"
+            />
+          </label>
+          <label className="text-xs text-stone-500">
+            Alert at (units)
+            <input
+              type="number"
+              min="0"
+              step="1"
+              value={lowStockThreshold}
+              onChange={(event) => setLowStockThreshold(event.target.value)}
+              className="mt-1 w-full rounded-lg border border-cream-300 px-2 py-1.5 text-sm"
+              placeholder="5"
+              title="Show this item as low stock at or below this quantity. Leave blank for 5."
             />
           </label>
           <label className="text-xs text-stone-500">Purchase cost (₦)

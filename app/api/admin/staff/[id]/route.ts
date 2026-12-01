@@ -23,8 +23,9 @@ function validEmail(value: unknown): value is string {
 
 export async function PATCH(
   req: NextRequest,
-  { params }: { params: { id: string } }
+  { params }: { params: Promise<{ id: string }> }
 ) {
+  const { id } = await params;
   const session = await getAdminSession();
   if (session?.role !== "admin") {
     return NextResponse.json({ error: "Only Admin users can manage staff." }, { status: 403 });
@@ -60,7 +61,7 @@ export async function PATCH(
   }
   const collection = db.collection<StaffMember>(COLLECTIONS.STAFF);
   await collection.createIndex({ email: 1 }, { unique: true });
-  const existing = await collection.findOne({ id: params.id });
+  const existing = await collection.findOne({ id });
   if (!existing) return NextResponse.json({ error: "Staff account not found." }, { status: 404 });
   if (existing.id === session.staffId && (!input.active || input.role !== "admin")) {
     return NextResponse.json({ error: "You cannot disable or demote your own Admin account." }, { status: 400 });

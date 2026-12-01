@@ -1,10 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  getProducts,
-  getSettings,
-  makeOrderId,
-  saveOrder,
-} from "@/lib/db";
+import { getProducts, getSettings } from "@/lib/db";
 import {
   DELIVERY_CITIES,
   quoteDelivery,
@@ -27,6 +22,10 @@ import {
   roundMoney,
 } from "@/lib/promotions";
 import { resolveAvailableOrderItems, StockUnavailableError } from "@/lib/product-availability";
+import { getDb, getMongoClient } from "@/lib/mongo";
+import { RESERVATION_TTL_MS } from "@/lib/reservations/policy";
+import { placeOrder } from "@/lib/orders/checkout";
+import { newCheckoutKey } from "@/lib/orders/checkout-attempt";
 
 const ALLOWED_DELIVERY_STATES = [
   "Lagos",
@@ -214,64 +213,111 @@ export async function POST(
     Math.max(0, quote.total - discount)
   );
 
-  const now = new Date().toISOString();
-  const id = makeOrderId();
+  /*
+   * A stable key for this checkout attempt.
+   *
+   * The browser sends one per checkout, so a network retry of the same
+   * request reuses it and the server returns the same order and hold instead
+   * of creating a second one. A deliberate new checkout sends a new key.
+   * When the client cannot send one we generate it, which preserves the old
+   * behaviour for anything still calling this endpoint directly.
+   */
+  const checkoutKey =
+    typeof body?.checkoutKey === "string" && body.checkoutKey.trim()
+      ? body.checkoutKey.trim()
+      : newCheckoutKey();
 
-  const order: Order = {
-    id,
-    createdAt: now,
-    updatedAt: now,
+  const now = new Date();
+  const nowIso = now.toISOString();
 
-    customer: {
-      name: String(customer.name).trim(),
-      phone: String(customer.phone).trim(),
+  const lines = resolved.map((item) => ({
+    productId: item.productId,
+    variantId: item.variantId,
+    qty: item.qty,
+  }));
 
-      /*
-       * Always use the authenticated account email.
-       */
-      email: session.email,
+  const db = await getDb();
+  const client = await getMongoClient().catch(() => undefined);
 
-      address: String(
-        customer.address || ""
-      ).trim(),
+  const placed = await placeOrder(db, {
+    checkoutKey,
+    email: session.email,
+    lines,
+    client: client ?? undefined,
+    now,
+    buildOrder: (orderId) => {
+      const order: Order = {
+        id: orderId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
 
-      state,
+        customer: {
+          name: String(customer.name).trim(),
+          phone: String(customer.phone).trim(),
 
-      city:
-        fulfilment === "delivery" &&
-        zone === "lagos"
-          ? city
-          : "",
+          /*
+           * Always use the authenticated account email.
+           */
+          email: session.email,
 
-      notes: String(
-        customer.notes || ""
-      ).trim(),
+          address: String(customer.address || "").trim(),
+
+          state,
+
+          city:
+            fulfilment === "delivery" && zone === "lagos" ? city : "",
+
+          notes: String(customer.notes || "").trim(),
+        },
+
+        items: resolved,
+        fulfilment,
+        zone,
+        subtotal,
+        discount,
+        discountPercent: discountClaimed ? NEW_CUSTOMER_DISCOUNT_PERCENT : 0,
+        deliveryFee: quote.deliveryFee,
+        pickupDiscount: quote.pickupDiscount,
+        total,
+        status: "pending_payment",
+
+        payment: {
+          method,
+          status: "pending",
+          amount: total,
+          reference: orderId,
+        },
+      };
+      return Promise.resolve(order);
     },
+  });
 
-    items: resolved,
-    fulfilment,
-    zone,
-    subtotal,
-    discount,
-    discountPercent: discountClaimed
-      ? NEW_CUSTOMER_DISCOUNT_PERCENT
-      : 0,
-    deliveryFee: quote.deliveryFee,
-    pickupDiscount: quote.pickupDiscount,
-    total,
-    status: "pending_payment",
-
-    payment: {
-      method,
-      status: "pending",
-      amount: total,
-      reference: id,
-    },
-  };
-
-  await saveOrder(order);
+  if (!placed.ok) {
+    /*
+     * Every failure here is a conflict the customer must resolve by
+     * adjusting the basket or starting a fresh checkout. None of them
+     * leaves stock held.
+     */
+    const status = 409;
+    return NextResponse.json(
+      {
+        error: placed.message,
+        ...(placed.productId ? { productId: placed.productId } : {}),
+        kind: placed.kind,
+        checkoutKey,
+      },
+      { status }
+    );
+  }
 
   return NextResponse.json({
-    order,
+    order: {
+      ...placed.order,
+      reservationExpiresAt: placed.reservationExpiresAt.toISOString(),
+      holdMinutes: Math.round(RESERVATION_TTL_MS / 60000),
+    },
+    checkoutKey,
+    replayed: placed.replayed,
+    mode: placed.mode,
   });
 }

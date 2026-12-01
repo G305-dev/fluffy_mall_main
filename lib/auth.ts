@@ -46,8 +46,9 @@ export async function getAdminSession(): Promise<AdminSession | null> {
     };
   }
 
+  const cookieStore = await cookies();
   const payload: AdminTokenPayload | null = await verifyAdminToken(
-    cookies().get(ADMIN_COOKIE)?.value
+    cookieStore.get(ADMIN_COOKIE)?.value
   );
   if (payload?.kind !== "staff" || !payload.staffId) return null;
 

@@ -100,7 +100,7 @@ function ProductTypePanel({
   async function clearProducts() {
     const phrase = kind === "standard" ? "DELETE STANDARD" : "DELETE VARIABLE";
     const confirmation = window.prompt(
-      `This permanently deletes ALL ${kind} products from the catalogue, including their variants. It cannot be undone. Orders are not deleted. Type ${phrase} to confirm.`
+      `This permanently deletes unused ${kind} products. Products linked to orders, active checkout holds, or stock history will be kept. Type ${phrase} to continue.`
     );
     if (confirmation !== phrase) return;
     setDeleting(true);
@@ -113,7 +113,10 @@ function ProductTypePanel({
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not clear products.");
-      setMessage(`Deleted ${result.deleted} ${kind} product(s).`);
+      setMessage(
+        `Deleted ${result.deleted} ${kind} product(s).` +
+          (result.skipped ? ` Kept ${result.skipped} product(s) with orders, active holds, or stock history.` : "")
+      );
       router.refresh();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not clear products.");
@@ -144,14 +147,15 @@ function ProductTypePanel({
             <Stat label="Units in stock" value={stats.units} />
             <Stat label="Barcode-coded" value={stats.coded} hint="options with a barcode" />
             <Stat label="Healthy" value={stats.healthy} tone="green" />
-            <Stat label="Low stock" value={stats.low} tone="orange" hint={`1–${LOW_STOCK_LIMIT} units`} />
+            <Stat label="Low stock" value={stats.low} tone="orange" hint="At or below alert level" />
             <Stat label="Out of stock" value={stats.out} tone="red" />
             <Stat label="Needs attention" value={attention} tone="orange" hint="low + out" />
           </dl>
           <p className="mt-2 text-xs text-stone-500">
-            Live figures from the products catalogue (MongoDB). Low stock follows{" "}
-            <code>LOW_STOCK_LIMIT</code> ({LOW_STOCK_LIMIT} units) in{" "}
-            <code>lib/admin-inventory.ts</code>; variable products count their option rows, not the parent.
+            Live figures from the products catalogue (MongoDB). Each option is flagged at its own
+            alert level — the option&apos;s setting, then the product&apos;s, then the default of{" "}
+            {LOW_STOCK_LIMIT} units. Set the level on a product under Products, or on an option
+            under Inventory. Variable products count their option rows, not the parent.
           </p>
         </>
       ) : (

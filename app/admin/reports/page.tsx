@@ -9,7 +9,8 @@ import { getDb, COLLECTIONS } from "@/lib/mongo";
 import { getProductCosts } from "@/lib/product-costs";
 import { getAdminCategories } from "@/lib/admin-categories";
 import { categoryName } from "@/lib/categories";
-import { LOW_STOCK_LIMIT, stockLevel } from "@/lib/admin-inventory";
+import { stockLevel } from "@/lib/admin-inventory";
+import { thresholdOf } from "@/lib/admin-inventory";
 import { STATUS_LABEL } from "@/lib/status";
 import { naira } from "@/lib/format";
 import type { Order, OrderStatus } from "@/lib/types";
@@ -22,7 +23,7 @@ type Period = "7" | "30" | "90" | "all" | "custom";
 type StockRow = {
   key: string; productId: string; product: string; option: string; category: string;
   categorySlug: string; barcode: string; stock: number; unit: string;
-  cost?: number; value: number | null; image: string;
+  cost?: number; value: number | null; image: string; level: string;
 };
 type SalesRow = { id: string; name: string; category: string; units: number; revenue: number; image: string };
 type Bucket = { day: string; orders: number; revenue: number };
@@ -217,7 +218,7 @@ function StockTable({ rows, costs = false }: { rows: StockRow[]; costs?: boolean
               <td className="px-4 py-3 text-stone-600">{row.category}</td>
               <td className="break-all px-4 py-3 font-mono text-xs">{row.barcode || "—"}</td>
               <td className="px-4 py-3 text-right font-semibold">{row.stock.toLocaleString("en-NG")} {row.unit}</td>
-              <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-xs ${row.stock <= 0 ? "bg-red-50 text-red-700" : row.stock <= LOW_STOCK_LIMIT ? "bg-orange-50 text-orange-700" : "bg-emerald-50 text-emerald-700"}`}>{row.stock <= 0 ? "Out" : row.stock <= LOW_STOCK_LIMIT ? "Low" : "In stock"}</span></td>
+              <td className="px-4 py-3"><span className={`rounded-full px-2 py-1 text-xs ${row.level === "out" ? "bg-red-50 text-red-700" : row.level === "low" ? "bg-orange-50 text-orange-700" : "bg-emerald-50 text-emerald-700"}`}>{row.level === "out" ? "Out" : row.level === "low" ? "Low" : "In stock"}</span></td>
               {costs && <td className="px-4 py-3 text-right">{row.value === null ? "Cost not set" : naira(row.value)}</td>}
             </tr>
           ))}
@@ -251,8 +252,9 @@ function ProductTable({ rows, empty }: { rows: SalesRow[]; empty: string }) {
 }
 
 export default async function ReportsPage({ searchParams }: {
-  searchParams: Record<string, string | string[] | undefined>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  const query = await searchParams;
   const [orders, products, categories] = await Promise.all([getOrders(), getProducts(), getAdminCategories()]);
   const [costs, customerDocs] = await Promise.all([
     getProductCosts(products.map((product) => product.id)),
@@ -264,12 +266,12 @@ export default async function ReportsPage({ searchParams }: {
   const recentStart = shiftDay(now, -29);
   const allKeys = [now, ...orders.flatMap((order) => [dayKey(order.createdAt), dayKey(saleDate(order))]), ...customerDates.map(dayKey)].filter(Boolean).sort();
   const defaultPeriod: Period = orders.some((order) => inRange(order.createdAt, recentStart, now, false)) ? "30" : "all";
-  const rawTab = first(searchParams.tab);
+  const rawTab = first(query.tab);
   const tab: Tab = TABS.find((item) => item.id === rawTab)?.id || "overview";
-  const requestedPeriod = first(searchParams.period);
+  const requestedPeriod = first(query.period);
   const period: Period = ["7", "30", "90", "all", "custom"].includes(requestedPeriod) ? requestedPeriod as Period : defaultPeriod;
-  const from = dateField(first(searchParams.from), recentStart);
-  const to = dateField(first(searchParams.to), now);
+  const from = dateField(first(query.from), recentStart);
+  const to = dateField(first(query.to), now);
   const start = period === "all" ? allKeys[0] : period === "custom" ? from : shiftDay(now, 1 - Number(period));
   const end = period === "all" ? allKeys[allKeys.length - 1] : period === "custom" ? to : now;
   const invalidDates = start > end;
@@ -295,18 +297,24 @@ export default async function ReportsPage({ searchParams }: {
   const stockRows: StockRow[] = products.flatMap((product) => {
     const unit = product.unit || "pcs";
     const cost = costs[product.id]; // Zero is a known cost; undefined means not recorded.
-    const makeRow = (option: string, id: string, qty: number, barcode: string, image: string): StockRow => ({
+    /*
+     * Alert level comes from the item itself: the option's own setting, then
+     * the product's, then the default of five.
+     */
+    const makeRow = (option: string, id: string, qty: number, barcode: string, image: string, threshold: number): StockRow => ({
       key: `${product.id}:${id}`, productId: product.id, product: product.name, option,
       category: labelOf(product.category), categorySlug: product.category, barcode, stock: qty, unit,
       cost, value: cost === undefined ? null : Math.max(0, qty) * cost, image: image || PLACEHOLDER,
+      level: stockLevel(qty, threshold),
     });
+    const inherited = thresholdOf(product, undefined);
     return product.variants?.length
-      ? product.variants.map((variant) => makeRow(variant.name, variant.id, variant.stock, variant.barcode || "", variant.image || product.images?.[0] || PLACEHOLDER))
-      : [makeRow("", "standard", product.stock, product.barcode || "", product.images?.[0] || PLACEHOLDER)];
+      ? product.variants.map((variant) => makeRow(variant.name, variant.id, variant.stock, variant.barcode || "", variant.image || product.images?.[0] || PLACEHOLDER, thresholdOf(product, variant)))
+      : [makeRow("", "standard", product.stock, product.barcode || "", product.images?.[0] || PLACEHOLDER, inherited)];
   });
-  const inStock = stockRows.filter((row) => stockLevel(row.stock) === "healthy").length;
-  const low = stockRows.filter((row) => stockLevel(row.stock) === "low").length;
-  const out = stockRows.filter((row) => stockLevel(row.stock) === "out").length;
+  const inStock = stockRows.filter((row) => row.level === "healthy").length;
+  const low = stockRows.filter((row) => row.level === "low").length;
+  const out = stockRows.filter((row) => row.level === "out").length;
   const missingCost = stockRows.filter((row) => row.value === null).length;
   const valuation = stockRows.reduce((total, row) => total + (row.value ?? 0), 0);
   const productStock = new Map<string, number>();
@@ -338,7 +346,7 @@ export default async function ReportsPage({ searchParams }: {
   const rest = categoriesBySales.slice(5).reduce((sum, [, value]) => sum + value, 0);
   if (rest) categorySegments.push({ label: "Other", amount: rest, display: naira(rest) });
   const itemRevenue = categorySegments.reduce((sum, item) => sum + item.amount, 0);
-  const lowRows = stockRows.filter((row) => row.stock <= LOW_STOCK_LIMIT).sort((a, b) => a.stock - b.stock || a.product.localeCompare(b.product));
+  const lowRows = stockRows.filter((row) => row.level !== "healthy").sort((a, b) => a.stock - b.stock || a.product.localeCompare(b.product));
 
   const totalDays = Math.max(1, diffDays(start, end) + 1);
   const bucketCount = Math.min(totalDays, totalDays <= 31 ? totalDays : 12);
@@ -358,15 +366,15 @@ export default async function ReportsPage({ searchParams }: {
   }
   const sectionClass = "min-w-0 rounded-2xl border border-stone-200 bg-white p-4 sm:p-5";
 
-  const requestedCategory = first(searchParams.category);
+  const requestedCategory = first(query.category);
   const category = categories.some((item) => item.slug === requestedCategory) ? requestedCategory : "";
-  const requestedProduct = first(searchParams.product);
+  const requestedProduct = first(query.product);
   const productId = byId.has(requestedProduct) ? requestedProduct : "";
-  const requestedStatus = first(searchParams.status);
+  const requestedStatus = first(query.status);
   const status = Object.prototype.hasOwnProperty.call(STATUS_LABEL, requestedStatus) ? requestedStatus as OrderStatus : "";
-  const requestedMethod = first(searchParams.method);
+  const requestedMethod = first(query.method);
   const method = requestedMethod === "paystack" || requestedMethod === "bank" ? requestedMethod : "";
-  const q = first(searchParams.q).trim().slice(0, 100).toLowerCase();
+  const q = first(query.q).trim().slice(0, 100).toLowerCase();
   const customOrders = selectedOrders.filter((order) =>
     (!status || order.status === status) && (!method || order.payment.method === method) &&
     (!category || order.items.some((item) => byId.get(item.productId)?.category === category)) &&
@@ -478,7 +486,7 @@ export default async function ReportsPage({ searchParams }: {
       </>}
 
       {tab === "inventory" && <>
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Card label="Sellable options" value={stockRows.length.toLocaleString("en-NG")} detail="Current website inventory" icon={Boxes} /><Card label="Stock units" value={stockRows.reduce((n, row) => n + row.stock, 0).toLocaleString("en-NG")} detail="Negative quantities remain visible" icon={Package} /><Card label="Known-cost valuation" value={naira(valuation)} detail={`${missingCost} options have no saved cost`} icon={ShoppingBag} /><Card label="Needs attention" value={(low + out).toLocaleString("en-NG")} detail={`Out or 1–${LOW_STOCK_LIMIT} units left`} icon={AlertTriangle} /></div>
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"><Card label="Sellable options" value={stockRows.length.toLocaleString("en-NG")} detail="Current website inventory" icon={Boxes} /><Card label="Stock units" value={stockRows.reduce((n, row) => n + row.stock, 0).toLocaleString("en-NG")} detail="Negative quantities remain visible" icon={Package} /><Card label="Known-cost valuation" value={naira(valuation)} detail={`${missingCost} options have no saved cost`} icon={ShoppingBag} /><Card label="Needs attention" value={(low + out).toLocaleString("en-NG")} detail="Out, or at or below the item's alert level" icon={AlertTriangle} /></div>
         <p className="text-xs text-stone-500">Live snapshot, not filtered by date. Known-cost value uses the parent product purchase cost for each option and positive on-hand stock only; negative stock remains visible below and is not valued as an asset. Unknown costs are not assumed to be zero.</p>
         <form action="/admin/reports" className="flex flex-wrap items-end gap-3 rounded-2xl border border-stone-200 bg-white p-4"><input type="hidden" name="tab" value={tab} /><input type="hidden" name="period" value={period} /><input type="hidden" name="from" value={from} /><input type="hidden" name="to" value={to} /><label className="text-xs text-stone-600">Category<select name="category" defaultValue={category} className="mt-1 block rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All categories</option>{categories.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}</select></label><button className="rounded-lg bg-[#ff8200] px-4 py-2 text-sm font-semibold text-white">Apply</button></form>
         <StockTable rows={reportStock} costs />
@@ -496,7 +504,7 @@ export default async function ReportsPage({ searchParams }: {
       </>}
 
       {tab === "low-stock" && <>
-        <div className="grid gap-3 sm:grid-cols-3"><Card label="Out of stock" value={out.toLocaleString("en-NG")} detail="Includes recorded negative quantities" icon={AlertTriangle} /><Card label="Low stock" value={low.toLocaleString("en-NG")} detail={`1–${LOW_STOCK_LIMIT} units`} icon={Package} /><Card label="Needs attention" value={(out + low).toLocaleString("en-NG")} detail="Sellable options, not parents" icon={Boxes} /></div>
+        <div className="grid gap-3 sm:grid-cols-3"><Card label="Out of stock" value={out.toLocaleString("en-NG")} detail="Includes recorded negative quantities" icon={AlertTriangle} /><Card label="Low stock" value={low.toLocaleString("en-NG")} detail="At or below the item's alert level" icon={Package} /><Card label="Needs attention" value={(out + low).toLocaleString("en-NG")} detail="Sellable options, not parents" icon={Boxes} /></div>
         <p className="text-xs text-stone-500">Live stock snapshot. Product options count separately; existing negative quantities are displayed, never silently changed.</p>
         <form action="/admin/reports" className="flex flex-wrap items-end gap-3 rounded-2xl border border-stone-200 bg-white p-4"><input type="hidden" name="tab" value={tab} /><input type="hidden" name="period" value={period} /><input type="hidden" name="from" value={from} /><input type="hidden" name="to" value={to} /><label className="text-xs text-stone-600">Category<select name="category" defaultValue={category} className="mt-1 block rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All categories</option>{categories.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}</select></label><button className="rounded-lg bg-[#ff8200] px-4 py-2 text-sm font-semibold text-white">Apply</button></form>
         <StockTable rows={reportStock} />

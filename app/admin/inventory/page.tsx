@@ -9,6 +9,7 @@ import {
   toInventoryItems,
   type StockLevel,
 } from "@/lib/admin-inventory";
+import StockAdjuster from "./StockAdjuster";
 
 export const dynamic = "force-dynamic";
 
@@ -19,17 +20,24 @@ function first(value: string | string[] | undefined) {
   return (Array.isArray(value) ? value[0] : value) || "";
 }
 
-function statusBadge(stock: number) {
-  const status = stockLevel(stock);
+function statusBadge(level: StockLevel, threshold: number) {
+  const status = level;
   const styles = {
     healthy: "bg-green-50 text-green-700",
     low: "bg-orange-50 text-orange-700",
     out: "bg-red-50 text-red-700",
   };
-  const labels = { healthy: "Healthy", low: "Low stock", out: "Out of stock" };
+  const labels = {
+    healthy: "Healthy",
+    low: `Low (≤${threshold})`,
+    out: "Out of stock",
+  };
 
   return (
-    <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${styles[status]}`}>
+    <span
+      className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${styles[status]}`}
+      title={status === "out" ? "No units left" : `Alert at ${threshold} unit(s) or fewer`}
+    >
       {labels[status]}
     </span>
   );
@@ -38,18 +46,19 @@ function statusBadge(stock: number) {
 export default async function InventoryPage({
   searchParams,
 }: {
-  searchParams: Record<string, string | string[] | undefined>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  const filters = await searchParams;
   const [products, categories] = await Promise.all([getProducts(), getAdminCategories()]);
   const items = toInventoryItems(products);
   const totals = summarizeInventory(items);
 
-  const q = first(searchParams.q).trim().slice(0, 100);
-  const requestedStatus = first(searchParams.status);
+  const q = first(filters.q).trim().slice(0, 100);
+  const requestedStatus = first(filters.status);
   const status: Filter = ["healthy", "low", "out", "attention"].includes(requestedStatus)
     ? (requestedStatus as Filter)
     : "all";
-  const requestedCategory = first(searchParams.category);
+  const requestedCategory = first(filters.category);
   const availableCategories = categories.filter((category) =>
     items.some((item) => item.category === category.slug)
   );
@@ -65,19 +74,19 @@ export default async function InventoryPage({
       item.barcode,
       item.categoryLabel,
     ].some((value) => value.toLocaleLowerCase().includes(query));
-    const level = stockLevel(item.stock);
+    const level = item.level;
     const matchStatus = status === "all" ||
       (status === "attention" ? level !== "healthy" : level === status);
     return matchQuery && matchStatus && (!category || item.category === category);
   }).sort((a, b) => {
     const priority = { out: 0, low: 1, healthy: 2 };
-    return priority[stockLevel(a.stock)] - priority[stockLevel(b.stock)] ||
+    return priority[a.level] - priority[b.level] ||
       a.productName.localeCompare(b.productName) ||
       a.variantName.localeCompare(b.variantName);
   });
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const requestedPage = Number(first(searchParams.page));
+  const requestedPage = Number(first(filters.page));
   const page = Number.isSafeInteger(requestedPage) && requestedPage > 0
     ? Math.min(requestedPage, pages)
     : 1;
@@ -103,7 +112,7 @@ export default async function InventoryPage({
             Inventory
           </h1>
           <p className="mt-1 text-sm text-stone-500">
-            Search website products and variants. Low stock means 1–{LOW_STOCK_LIMIT} units.
+            Search website products and variants. Each row uses its own alert level (the default is {LOW_STOCK_LIMIT} units).
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -185,7 +194,7 @@ export default async function InventoryPage({
 
         {visible.length ? (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-left text-sm">
+            <table className="w-full min-w-[980px] border-collapse text-left text-sm">
               <thead className="border-y border-stone-100 bg-[#fafafa] text-xs text-stone-500">
                 <tr>
                   <th scope="col" className="px-4 py-3 font-medium sm:px-5">Product / option</th>
@@ -193,7 +202,9 @@ export default async function InventoryPage({
                   <th scope="col" className="px-4 py-3 font-medium">Category</th>
                   <th scope="col" className="px-4 py-3 text-right font-medium">Stock</th>
                   <th scope="col" className="px-4 py-3 font-medium">Status</th>
+                  <th scope="col" className="px-4 py-3 text-right font-medium">Alert at</th>
                   <th scope="col" className="px-4 py-3 text-right font-medium">Price</th>
+                  <th scope="col" className="px-4 py-3 text-right font-medium">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-stone-100">
@@ -214,8 +225,26 @@ export default async function InventoryPage({
                     <td className="px-4 py-3 text-right font-semibold text-cocoa-800">
                       {item.stock.toLocaleString("en-NG")}
                     </td>
-                    <td className="px-4 py-3">{statusBadge(item.stock)}</td>
+                    <td className="px-4 py-3">{statusBadge(item.level, item.threshold)}</td>
+                    <td className="px-4 py-3 text-right text-stone-600">{item.threshold}</td>
                     <td className="px-4 py-3 text-right text-stone-600">{naira(item.price)}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <StockAdjuster
+                          productId={item.productId}
+                          variantId={item.variantId}
+                          label={item.variantName ? `${item.productName} — ${item.variantName}` : item.productName}
+                          stock={item.stock}
+                          threshold={item.threshold}
+                        />
+                        <Link
+                          href={`/admin/inventory/history?productId=${encodeURIComponent(item.productId)}`}
+                          className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-medium text-stone-600 hover:border-orange-300 hover:bg-orange-50"
+                        >
+                          History
+                        </Link>
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -241,7 +270,10 @@ export default async function InventoryPage({
       </section>
 
       <p className="text-xs leading-relaxed text-stone-500">
-        This is a read-only view of website stock. Edit products in Products or use Point of sale to record in-store sales.
+        Use <strong>Adjust</strong> to correct a quantity by hand — a reason is required and every
+        change is recorded in <Link href="/admin/inventory/history" className="font-medium text-orange-600 hover:underline">movement history</Link>.
+        Point of sale records in-store sales, and website checkout holds stock for 30 minutes
+        while the customer pays.
       </p>
     </div>
   );

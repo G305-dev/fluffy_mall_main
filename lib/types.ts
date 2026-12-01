@@ -53,6 +53,8 @@ export type ProductVariant = {
   stock: number;
   image: string;
   barcode?: string;
+  /** Overrides the parent product's threshold for this option. */
+  lowStockThreshold?: number | null;
 };
 
 export type Product = {
@@ -73,6 +75,11 @@ export type Product = {
   barcode?: string;
   productType?: "standard" | "variable";
   unit?: ProductUnit;
+  /**
+   * Units remaining at which the item is flagged as running low.
+   * null means "explicitly cleared — use the default".
+   */
+  lowStockThreshold?: number | null;
 };
 
 export type CartItem = {
@@ -141,8 +148,35 @@ export type Order = {
     amount: number;
     reference?: string;
     paidAt?: string;
+    amountMinor?: number;
+    needsReview?: boolean;
+    refundedAt?: string;
+    refundReference?: string;
   };
   customerNotified?: boolean;
+  /** Set when a payment needs a staff decision (for example a late payment). */
+  review?: {
+    state?: "none" | "needs_review" | "refund_pending" | "return_pending" | "resolved";
+    kind?: string;
+    reason?: string;
+    openedAt?: string;
+    openedBy?: string;
+    staffNote?: string;
+    awaitingReturn?: boolean;
+    returnReceived?: boolean;
+    returnReceivedAt?: string;
+    returnInspectedBy?: string;
+    returnNote?: string;
+    resolvedAt?: string;
+    resolvedBy?: string;
+    resolution?: string;
+    resolutionNote?: string;
+    restocked?: number;
+    restockSkipped?: number;
+  };
+  /** Present on the checkout response only: when the stock hold lapses. */
+  reservationExpiresAt?: string;
+  holdMinutes?: number;
 };
 
 export type StoreSettings = {
