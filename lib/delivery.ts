@@ -63,33 +63,36 @@ export function quoteDelivery(options: {
     city,
   } = options;
 
-  // The settings object remains part of the quote API
-  // for compatibility with the admin delivery settings.
-  void settings;
-
   if (fulfilment === "pickup") {
+    const configuredPercent = Math.max(0, Number(settings.pickupDiscountPercent) || 0);
+    const minPercent = Math.max(0, Number(settings.pickupDiscountMin) || 0);
+    const maxPercent = Math.max(minPercent, Number(settings.pickupDiscountMax) || configuredPercent);
+    const pickupDiscountPercent = Math.min(maxPercent, Math.max(minPercent, configuredPercent));
+    const pickupDiscount = Math.min(subtotal, Math.round(subtotal * pickupDiscountPercent / 100));
     return {
       deliveryFee: 0,
-      pickupDiscount: 0,
+      pickupDiscount,
+      pickupDiscountPercent,
       freeDelivery: false,
-      total: subtotal,
+      total: Math.max(0, subtotal - pickupDiscount),
     };
   }
 
-  /*
-   * Lagos delivery has a known city fee.
-   * Outside-Lagos delivery uses an external service,
-   * so its fee is communicated separately by phone or WhatsApp.
-   */
-  const deliveryFee =
-    zone === "lagos" && city
-      ? DELIVERY_FEES[city] ?? 0
-      : 0;
+  const threshold = zone === "lagos"
+    ? Math.max(0, Number(settings.lagosFreeThreshold) || 0)
+    : Math.max(0, Number(settings.outsideFreeThreshold) || 0);
+  const freeDelivery = threshold > 0 && subtotal >= threshold;
+  const configuredFee = zone === "lagos" ? settings.lagosDeliveryFee : settings.outsideDeliveryFee;
+  const deliveryFee = freeDelivery ? 0 : Math.max(0, Number(configuredFee) || 0);
+  // The city remains validated by the existing checkout form; the configured
+  // zone fee is the single source of truth for the amount charged.
+  void city;
 
   return {
     deliveryFee,
     pickupDiscount: 0,
-    freeDelivery: false,
-    total: subtotal + deliveryFee,
+    pickupDiscountPercent: 0,
+    freeDelivery,
+    total: Math.max(0, subtotal + deliveryFee),
   };
 }

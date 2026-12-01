@@ -9,9 +9,13 @@ import { getDb, COLLECTIONS } from "./mongo";
 export const CUSTOMER_COOKIE =
   "fny_customer_v2";
 
-const CUSTOMER_SECRET =
-  process.env.CUSTOMER_SESSION_SECRET ||
-  "fluffy-mall-customer-session";
+function customerSecret(): string {
+  const secret = process.env.CUSTOMER_SESSION_SECRET?.trim();
+  if (!secret || secret.length < 32) {
+    throw new Error("CUSTOMER_SESSION_SECRET must be set to a random value of at least 32 characters.");
+  }
+  return secret;
+}
 
 type CustomerSession = {
   email: string;
@@ -25,6 +29,7 @@ export type CustomerAccount = {
   newCustomerOfferEligible?: boolean;
   newCustomerWelcomeShownAt?: string;
   newCustomerDiscountUsedAt?: string;
+  newCustomerDiscountOrderId?: string;
 };
 
 function normalizeEmail(email: string) {
@@ -181,7 +186,8 @@ export function verifyCustomerPassword(
  * discount for an eligible account.
  */
 export async function claimNewCustomerDiscount(
-  email: string
+  email: string,
+  orderId?: string,
 ): Promise<boolean> {
   const db = await getDb();
 
@@ -209,12 +215,14 @@ export async function claimNewCustomerDiscount(
           {
             newCustomerDiscountUsedAt: "",
           },
+          ...(orderId ? [{ newCustomerDiscountOrderId: orderId }] : []),
         ],
       },
       {
         $set: {
           newCustomerDiscountUsedAt:
             new Date().toISOString(),
+          ...(orderId ? { newCustomerDiscountOrderId: orderId } : {}),
         },
       },
       {
@@ -291,7 +299,7 @@ export async function markCustomerWelcomeShown(
 }
 
 function signature(payload: string) {
-  return createHmac("sha256", CUSTOMER_SECRET)
+  return createHmac("sha256", customerSecret())
     .update(payload)
     .digest("hex");
 }
@@ -322,11 +330,14 @@ export function readCustomerSession(
     providedSignature,
   ] = value.split(".");
 
-  if (
-    !payload ||
-    !providedSignature ||
-    signature(payload) !== providedSignature
-  ) {
+  if (!payload || !providedSignature) {
+    return null;
+  }
+
+  try {
+    if (signature(payload) !== providedSignature) return null;
+  } catch {
+    // Invalid or missing secret configuration must fail closed.
     return null;
   }
 

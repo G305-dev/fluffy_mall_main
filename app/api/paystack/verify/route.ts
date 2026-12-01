@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getDb } from "@/lib/mongo";
 import { getOrder } from "@/lib/db";
-import { sendPaymentEmail } from "@/lib/email";
+import { notifyPaymentOnce } from "@/lib/payments/notifications";
 import { orderIdFromReference } from "@/lib/payments/reference";
 import {
   reconcileFailedPayment,
@@ -102,6 +102,8 @@ export async function POST(req: NextRequest) {
       reason: transaction.gateway_response || "Payment was not completed.",
     });
 
+    if (outcome.released) await notifyPaymentOnce(db, orderId, "failure");
+
     return NextResponse.json({
       ok: false,
       order: await getOrder(orderId),
@@ -125,7 +127,7 @@ export async function POST(req: NextRequest) {
 
   if (result.outcome === "needs_review") {
     // Money arrived; the goods did not. Staff will decide what happens next.
-    await notifyOnce(db, orderId, "success");
+    await notifyPaymentOnce(db, orderId, "success");
     return NextResponse.json({
       ok: true,
       needsReview: true,
@@ -141,36 +143,11 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  await notifyOnce(db, orderId, "success");
+  await notifyPaymentOnce(db, orderId, "success");
 
   return NextResponse.json({
     ok: true,
     order: await getOrder(orderId),
     alreadyProcessed: result.alreadyProcessed,
   });
-}
-
-/**
- * Send the payment email at most once per order.
- *
- * The flag is set with a conditional update so two callbacks arriving
- * together cannot both send.
- */
-async function notifyOnce(db: Awaited<ReturnType<typeof getDb>>, orderId: string, kind: "success" | "failure") {
-  const orders = db.collection("orders");
-  const claim = await orders.updateOne(
-    { id: orderId, customerNotified: { $ne: true } },
-    { $set: { customerNotified: true } }
-  );
-  if (claim.modifiedCount !== 1) return;
-
-  const order = await getOrder(orderId);
-  if (!order) return;
-
-  try {
-    await sendPaymentEmail(order, kind);
-  } catch {
-    // The order is already correct; a failed email must not fail the payment.
-    await orders.updateOne({ id: orderId }, { $set: { customerNotified: false } });
-  }
 }
