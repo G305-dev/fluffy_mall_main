@@ -13,6 +13,11 @@
 import { MongoClient } from "mongodb";
 import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
+/*
+ * Reuse the app's own barcode helpers so seeded labels match what the admin
+ * generator would produce. There is deliberately no second implementation.
+ */
+import { existingBarcodes, newBarcode } from "../lib/product-barcodes.ts";
 
 /* Minimal .env.local loader (works on any Node version). */
 function loadDotEnv() {
@@ -72,14 +77,77 @@ let p = 0, c = 0, o = 0, s = 0;
 /* Products — preserve the file order via sortOrder (newest-first display). */
 if (existsSync(path.join(process.cwd(), "data", "products.json"))) {
   const products = readJson("data/products.json");
+
+  /*
+   * The checked-in catalogue has no barcodes at all, which leaves every label
+   * blank on a fresh install. Generate one per sellable unit that lacks one,
+   * using the same prefix and collision rules as the admin generator.
+   *
+   * Existing codes are never replaced, and the used-set is seeded from what is
+   * already in the file so a generated code cannot collide with a real one.
+   */
+  const used = existingBarcodes(products);
+  let generated = 0;
+
   for (let i = 0; i < products.length; i++) {
-    const product = products[i];
+    const product = { ...products[i] };
+
+    if (!product.barcode) {
+      product.barcode = newBarcode(used);
+      generated++;
+    }
+
+    if (Array.isArray(product.variants)) {
+      product.variants = product.variants.map((variant) => {
+        if (variant.barcode) return variant;
+        generated++;
+        return { ...variant, barcode: newBarcode(used) };
+      });
+    }
+
     await db.collection("products").updateOne(
       { id: product.id },
       { $setOnInsert: { ...product, sortOrder: i } },
       { upsert: true }
     );
     p++;
+  }
+
+  if (generated) {
+    console.log(`   generated ${generated} barcode(s) for products and options that had none`);
+  }
+
+  /*
+   * Backfill installs that were seeded before this change: add a code where
+   * the stored document has none, without touching codes that exist.
+   */
+  const stored = await db.collection("products").find({}).toArray();
+  const storedUsed = existingBarcodes(stored.map(({ _id, sortOrder, key, ...rest }) => rest));
+  let backfilled = 0;
+
+  for (const doc of stored) {
+    const updates = {};
+    if (!doc.barcode) {
+      updates.barcode = newBarcode(storedUsed);
+      backfilled++;
+    }
+    if (Array.isArray(doc.variants)) {
+      let changed = false;
+      const variants = doc.variants.map((variant) => {
+        if (variant.barcode) return variant;
+        changed = true;
+        backfilled++;
+        return { ...variant, barcode: newBarcode(storedUsed) };
+      });
+      if (changed) updates.variants = variants;
+    }
+    if (Object.keys(updates).length) {
+      await db.collection("products").updateOne({ id: doc.id }, { $set: updates });
+    }
+  }
+
+  if (backfilled) {
+    console.log(`   backfilled ${backfilled} missing barcode(s) on existing products`);
   }
 }
 

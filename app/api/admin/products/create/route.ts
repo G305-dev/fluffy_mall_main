@@ -9,6 +9,7 @@ import { saveProductCost, deleteProductCost } from "@/lib/product-costs";
 import { BarcodeError, claimBarcode, code128Text, existingBarcodes, newBarcode } from "@/lib/product-barcodes";
 import { isProductUnit } from "@/lib/product-units";
 import type { Product, ProductVariant } from "@/lib/types";
+import { parseLowStockThreshold } from "@/lib/stock-validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -215,6 +216,7 @@ export async function POST(req: NextRequest) {
     const product: Product = {
       id, slug, name, category, productType,
       price, stock, unit, barcode, images: imagePaths,
+      lowStockThreshold: parseLowStockThreshold(body.lowStockThreshold, "Low-stock threshold"),
       short, description, variants,
       featured: body.featured === true,
       bestseller: body.bestseller === true,

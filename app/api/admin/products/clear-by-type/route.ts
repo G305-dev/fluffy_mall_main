@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isAdminAuthed } from "@/lib/auth";
 import { COLLECTIONS, getDb } from "@/lib/mongo";
 import { deleteProductCost } from "@/lib/product-costs";
+import { deleteProductIfUnused } from "@/lib/inventory/product-deletion";
 
 export async function POST(req: NextRequest) {
   if (!await isAdminAuthed()) {
@@ -32,19 +33,23 @@ export async function POST(req: NextRequest) {
     // Same classification as the Settings page: explicit variable type or at least one variant.
     const variable = { $or: [{ productType: "variable" }, { "variants.0": { $exists: true } }] };
     const filter = kind === "variable" ? variable : { $nor: variable.$or };
-    const matches = await products.find(filter, { projection: { _id: 1, id: 1 } }).toArray();
+    const matches = await products.find(filter, { projection: { _id: 1, id: 1, "~touch": 1 } }).toArray();
     let deleted = 0;
+    let skipped = 0;
     for (const product of matches) {
-      // Recheck the type at deletion time to avoid deleting a product that changed type.
-      const result = await products.deleteOne({ _id: product._id, ...filter });
-      if (result.deletedCount) {
+      if (typeof product.id !== "string") {
+        skipped++;
+        continue;
+      }
+      const result = await deleteProductIfUnused(db, product.id, { _id: product._id, ...filter });
+      if (result.status === "deleted") {
         deleted++;
-        if (typeof product.id === "string") {
-          await deleteProductCost(product.id).catch((error) => console.error("[clear product cost]", error));
-        }
+        await deleteProductCost(product.id).catch((error) => console.error("[clear product cost]", error));
+      } else {
+        skipped++;
       }
     }
-    return NextResponse.json({ deleted });
+    return NextResponse.json({ deleted, skipped });
   } catch (error) {
     console.error("[clear products]", error);
     return NextResponse.json({ error: "Could not complete deletion; some products may already have been deleted. Refresh and check the catalogue." }, { status: 500 });

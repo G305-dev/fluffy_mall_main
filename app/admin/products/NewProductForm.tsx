@@ -32,6 +32,7 @@ type FormState = {
   purchaseCost: string;
   sellingPrice: string;
   stock: string;
+  lowStockThreshold: string;
   unit: ProductUnit;
   description: string;
   short: string;
@@ -93,7 +94,7 @@ function blankForm(category: string): FormState {
   return {
     productType: "standard", name: "", category,
     hasBarcode: null, barcode: "", purchaseCost: "", sellingPrice: "",
-    stock: "", unit: "pcs", description: "", short: "", deliveryNote: "",
+    stock: "", lowStockThreshold: "", unit: "pcs", description: "", short: "", deliveryNote: "",
     featured: false, bestseller: false, variants: [],
   };
 }
@@ -149,6 +150,10 @@ function formFromProduct(product: Product, purchaseCost?: number): FormState {
     purchaseCost: purchaseCost === undefined ? "" : String(purchaseCost),
     sellingPrice: String(product.price),
     stock: String(product.stock),
+    lowStockThreshold:
+      product.lowStockThreshold === undefined || product.lowStockThreshold === null
+        ? ""
+        : String(product.lowStockThreshold),
     unit: product.unit || "pcs",
     description: product.description || "",
     short: product.short || "",
@@ -479,6 +484,10 @@ export default function NewProductForm({
             : product ? null : undefined,
           price: Number(form.sellingPrice),
           stock: form.productType === "standard" ? Number(form.stock) : undefined,
+          lowStockThreshold:
+            form.lowStockThreshold.trim() === ""
+              ? undefined
+              : Number(form.lowStockThreshold),
           unit: form.unit,
           description: form.description.trim(),
           short: form.short.trim(),
@@ -749,6 +758,10 @@ export default function NewProductForm({
           <Step number={5} title="Stock">
             <label className="block max-w-sm text-sm font-medium text-stone-700">Total number in stock *
               <input required type="number" min="0" step="1" value={form.stock} onChange={(event) => update("stock", event.target.value)} className={inputClass} placeholder="0" />
+            </label>
+            <label className="mt-4 block max-w-sm text-sm font-medium text-stone-700">Alert at (units)
+              <input type="number" min="0" step="1" value={form.lowStockThreshold} onChange={(event) => update("lowStockThreshold", event.target.value)} className={inputClass} placeholder="5" />
+              <span className="mt-1 block text-xs font-normal text-stone-500">Show this item as low stock at or below this quantity. Leave blank for 5.</span>
             </label>
           </Step>
         </>

@@ -5,12 +5,15 @@ import {
 import { isAdminAuthed } from "@/lib/auth";
 import {
   getProducts,
-  saveProducts,
+  getProductById,
 } from "@/lib/db";
 import { getAdminCategories } from "@/lib/admin-categories";
 import { deleteProductCost, saveProductCost } from "@/lib/product-costs";
 import { isProductUnit } from "@/lib/product-units";
 import { COLLECTIONS, getDb } from "@/lib/mongo";
+import { parseStockQuantity, parseLowStockThreshold, isThresholdUnset } from "@/lib/stock-validation";
+import { notClaimedFilter, revisionOf, revisionFilter, touchInc, touchOn } from "@/lib/inventory/product-touch";
+import { deleteProductIfUnused } from "@/lib/inventory/product-deletion";
 import type {
   CategorySlug,
   Product,
@@ -127,7 +130,6 @@ function parseVariants(
     }
 
     const price = Number(raw.price);
-    const stock = Number(raw.stock ?? 0);
 
     if (
       !Number.isFinite(price) ||
@@ -138,13 +140,15 @@ function parseVariants(
       );
     }
 
-    if (
-      !Number.isFinite(stock) ||
-      stock < 0
-    ) {
-      throw new Error(
-        `Variant ${index + 1} has an invalid stock quantity.`
-      );
+    /*
+     * Strict: a blank, fractional or negative quantity is an error, not a
+     * silent zero. The previous `Number(raw.stock ?? 0)` accepted "abc" as 0.
+     */
+    let stock: number;
+    try {
+      stock = parseStockQuantity(raw.stock, `Variant ${index + 1} stock`);
+    } catch (error) {
+      throw new Error((error as Error).message);
     }
 
     const combinationKey =
@@ -299,10 +303,17 @@ export async function POST(
     featured: Boolean(body.featured),
     bestseller: Boolean(body.bestseller),
 
-    stock: Math.max(
-      0,
-      Number(body.stock) || 0
-    ),
+    stock: parseStockQuantity(body.stock, "Total stock"),
+
+    /*
+     * Threshold: absent means "leave it alone"; an explicit blank or null
+     * means "clear it and fall back to the default"; anything else must parse.
+     */
+    ...(body.lowStockThreshold === undefined
+      ? {}
+      : body.lowStockThreshold === null || String(body.lowStockThreshold).trim() === ""
+        ? { lowStockThreshold: null }
+        : { lowStockThreshold: parseLowStockThreshold(body.lowStockThreshold, "Low-stock threshold") }),
 
     images,
 
@@ -326,15 +337,23 @@ export async function POST(
       .join(" "),
   };
 
-  products.unshift(product);
-
-  await saveProducts(products);
+  /*
+   * Insert this one product. Rewriting the catalogue here would re-write every
+   * quantity from a snapshot taken before the request, undoing any sale that
+   * landed in between.
+   */
+  await (await getDb()).collection(COLLECTIONS.PRODUCTS).insertOne({
+    ...product,
+    // New products sort first, matching the previous unshift behaviour.
+    sortOrder: -1,
+  });
 
   return NextResponse.json(
     { product },
     { status: 201 }
   );
 }
+
 
 export async function PATCH(
   req: NextRequest
@@ -371,8 +390,9 @@ export async function PATCH(
     );
   }
 
+  const originalProduct = products[index];
   let variants =
-    products[index].variants;
+    originalProduct.variants;
 
   if (Array.isArray(body.variants)) {
     try {
@@ -390,6 +410,53 @@ export async function PATCH(
         },
         { status: 400 }
       );
+    }
+
+    /*
+     * Product editing may change option descriptions and prices, but stock
+     * changes go through the adjustment endpoint. This prevents a stale form
+     * from restoring quantities sold after the page was opened.
+     */
+    const currentVariants = products[index].variants || [];
+    const currentById = new Map(currentVariants.map((variant) => [variant.id, variant]));
+    for (const variant of variants) {
+      const current = currentById.get(variant.id);
+      if (current) {
+        if (variant.stock !== current.stock) {
+          return NextResponse.json(
+            { error: "Option stock changed or was edited. Use Inventory → Adjust stock, then reload this product." },
+            { status: 409 }
+          );
+        }
+        variant.stock = current.stock;
+      } else if (variant.stock !== 0) {
+        return NextResponse.json(
+          { error: "New options must start at zero stock. Add their quantity with Inventory → Adjust stock." },
+          { status: 409 }
+        );
+      }
+    }
+
+    const retainedIds = new Set(variants.map((variant) => variant.id));
+    const removedIds = currentVariants.map((variant) => variant.id).filter((id) => !retainedIds.has(id));
+    if (removedIds.length) {
+      const db = await getDb();
+      const [ordersUsing, heldOptions] = await Promise.all([
+        db.collection(COLLECTIONS.ORDERS).countDocuments({
+          items: { $elemMatch: { productId: products[index].id, variantId: { $in: removedIds } } },
+        }),
+        db.collection(COLLECTIONS.RESERVATIONS).countDocuments({
+          lines: { $elemMatch: { productId: products[index].id, variantId: { $in: removedIds } } },
+          status: { $in: ["active", "consuming", "held"] },
+          expiresAt: { $gt: new Date() },
+        }),
+      ]);
+      if (ordersUsing || heldOptions) {
+        return NextResponse.json(
+          { error: "These options are used by an order or an active checkout hold and cannot be removed." },
+          { status: 409 }
+        );
+      }
     }
   }
 
@@ -457,7 +524,10 @@ export async function PATCH(
 
     stock: variants.length
       ? variants.reduce((sum, variant) => sum + variant.stock, 0)
-      : Number(body.stock ?? products[index].stock),
+      : parseStockQuantity(
+          body.stock === undefined ? products[index].stock : body.stock,
+          "Total stock"
+        ),
 
     category: nextCategory,
     unit: body.unit !== undefined ? body.unit : products[index].unit,
@@ -476,20 +546,112 @@ export async function PATCH(
     variants,
   };
 
-  await saveProducts(products);
-  if (cost !== undefined) await saveProductCost(products[index].id, Number(cost));
+  if (Array.isArray(body.variants) && body.stock !== undefined) {
+    return NextResponse.json(
+      { error: "Variable-product stock is maintained per option. Use Inventory → Adjust stock." },
+      { status: 400 }
+    );
+  }
+
+  if (!variants.length && body.stock !== undefined) {
+    let requestedStock: number;
+    try {
+      requestedStock = parseStockQuantity(body.stock, "Total stock");
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 400 });
+    }
+    if (requestedStock !== originalProduct.stock) {
+      return NextResponse.json(
+        { error: "Product stock is maintained in Inventory → Adjust stock. Reload this product before editing." },
+        { status: 409 }
+      );
+    }
+  }
+
+  /*
+   * Write only the fields this form owns, straight to the one document.
+   *
+   * The previous implementation rebuilt the whole catalogue from a snapshot
+   * read a moment earlier, which re-wrote every product — including quantities
+   * that a checkout had decremented in between. That silently returned sold
+   * stock to the shelf. Never re-introduce a catalogue-wide write here.
+   */
+  const updated = products[index];
+  const productPatch: Record<string, unknown> = {
+    name: updated.name,
+    price: updated.price,
+    stock: updated.stock,
+    category: updated.category,
+    unit: updated.unit,
+    featured: updated.featured,
+    bestseller: updated.bestseller,
+    images: updated.images,
+    variants: updated.variants,
+  };
+
+  // Only touch fields the caller actually supplied, so this request cannot
+  // clear a setting another screen owns.
+  if (body.short !== undefined) productPatch.short = String(body.short).trim();
+  if (body.description !== undefined) productPatch.description = String(body.description).trim();
+  if (body.deliveryNote !== undefined) {
+    productPatch.deliveryNote = [
+      DELIVERY_TIMES,
+      String(body.deliveryNote).trim(),
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (body.lowStockThreshold !== undefined) {
+    productPatch.lowStockThreshold =
+      body.lowStockThreshold === null || String(body.lowStockThreshold).trim() === ""
+        ? null
+        : parseLowStockThreshold(body.lowStockThreshold, "Low-stock threshold");
+  }
+
+  /*
+   * An admin edit bumps the product's revision **in the same update** as the
+   * change. This is what stops an import rollback from later restoring a
+   * pre-import value over the top of a hand-made edit: the rollback compares
+   * the revision it wrote against the current one, and they no longer match.
+   *
+   * A product claimed by an in-flight rollback is refused outright — the row
+   * is about to be removed, so an edit would be silently discarded.
+   */
+  const db = await getDb();
+  const expectedRevision = revisionOf(originalProduct as unknown as Record<string, unknown>);
+  const writeResult = await db.collection(COLLECTIONS.PRODUCTS).updateOne(
+    { id: updated.id, ...revisionFilter(expectedRevision), ...notClaimedFilter() },
+    {
+      $set: { ...productPatch, ...touchOn("admin_edit") },
+      ...(body.category !== undefined ? { $unset: { subcategory: "" } } : {}),
+      $inc: touchInc(),
+    }
+  );
+
+  if (writeResult.matchedCount === 0) {
+    const stillThere = await (await getDb())
+      .collection(COLLECTIONS.PRODUCTS)
+      .findOne({ id: updated.id });
+
+    if (stillThere) {
+      return NextResponse.json(
+        {
+          error:
+            "This product changed while you were editing it or is being removed by an import rollback. Reload it before saving.",
+        },
+        { status: 409 }
+      );
+    }
+
+    return NextResponse.json({ error: "This product no longer exists." }, { status: 409 });
+  }
+
+  if (cost !== undefined) await saveProductCost(updated.id, Number(cost));
 
   // A legacy product may still have a stored subtype until migration.
   // Saving an explicit flat category clears it in MongoDB too; $set
   // alone would leave the old field behind.
   if (body.category !== undefined) {
-    const db = await getDb();
-
-    await db.collection(COLLECTIONS.PRODUCTS).updateOne(
-      { id: products[index].id },
-      { $unset: { subcategory: "" } }
-    );
-
     delete (
       products[index] as Product & {
         subcategory?: unknown;
@@ -514,28 +676,29 @@ export async function DELETE(
 
   const body = await req.json();
   const id = String(body.id || "");
+  const db = await getDb();
 
-  const products = await getProducts();
+  const product = await getProductById(id);
 
-  const index = products.findIndex(
-    (product) => product.id === id
-  );
-
-  if (index < 0) {
+  if (!product) {
     return NextResponse.json(
       { error: "Not found" },
       { status: 404 }
     );
   }
 
-  const [removed] =
-    products.splice(index, 1);
+  const deletion = await deleteProductIfUnused(db, id);
+  if (deletion.status === "missing") {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  if (deletion.status === "blocked") {
+    return NextResponse.json({ error: deletion.reason }, { status: 409 });
+  }
 
-  await saveProducts(products);
-  await deleteProductCost(removed.id).catch((error) => console.error("[delete product cost]", error));
+  await deleteProductCost(id).catch((error) => console.error("[delete product cost]", error));
 
   return NextResponse.json({
     ok: true,
-    removed: removed.id,
+    removed: id,
   });
 }

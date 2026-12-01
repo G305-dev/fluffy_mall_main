@@ -9,14 +9,15 @@ export const dynamic = "force-dynamic";
 export default async function AdminOrdersPage({
   searchParams,
 }: {
-  searchParams?: { status?: string | string[]; channel?: string | string[] };
+  searchParams?: Promise<{ status?: string | string[]; channel?: string | string[] }>;
 }) {
-  const requested = searchParams?.status;
+  const query = await searchParams;
+  const requested = query?.status;
   const value = typeof requested === "string" ? requested : "all";
   const initialStatus: StatusFilter = value === "pending" ||
     Object.prototype.hasOwnProperty.call(STATUS_LABEL, value)
     ? value as "pending" | OrderStatus : "all";
-  const requestedChannel = searchParams?.channel;
+  const requestedChannel = query?.channel;
   const channel = typeof requestedChannel === "string" ? requestedChannel : "all";
   const initialChannel: ChannelFilter = channel === "website" || channel === "pos"
     ? channel : "all";

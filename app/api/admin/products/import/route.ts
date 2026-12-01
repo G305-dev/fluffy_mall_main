@@ -14,6 +14,10 @@ import {
 } from "@/lib/product-import-matching";
 import { readProductSheet } from "@/lib/product-spreadsheet";
 import type { CategorySlug, Product, ProductVariant } from "@/lib/types";
+import { recordMovement } from "@/lib/stock-movements";
+import { runImport, CatalogChangedError, type ImportUpdate } from "@/lib/inventory/import-runner";
+import { getMongoClient } from "@/lib/mongo";
+import { parseLowStockThreshold, isThresholdUnset } from "@/lib/stock-validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,6 +67,19 @@ function readImages(value: string) {
   return Array.from(new Set(values.map((entry) => safeImage(String(entry)))));
 }
 
+
+/**
+ * Read an optional threshold cell.
+ *
+ * Blank means "not supplied" so an existing setting is preserved. A value
+ * that is not a whole number is rejected rather than ignored, because a typo
+ * in a stock column should not pass silently.
+ */
+function readThreshold(value: string): number | undefined {
+  if (isThresholdUnset(value)) return undefined;
+  return parseLowStockThreshold(value, "Low-stock threshold");
+}
+
 function readVariants(value: string, productId: string, mainImage: string): ProductVariant[] {
   if (!value.trim()) return [];
   let parsed: unknown;
@@ -95,8 +112,14 @@ function readVariants(value: string, productId: string, mainImage: string): Prod
 }
 
 type Issue = { row: number; message: string };
-type ExistingUpdate = { product: Product; barcode: string; price: number; stock: number };
-class CatalogChangedError extends Error {}
+type ExistingUpdate = {
+  product: Product;
+  barcode: string;
+  price: number;
+  stock: number;
+  /** undefined means "the sheet did not say", so the saved value is kept. */
+  threshold?: number;
+};
 
 export async function POST(req: NextRequest) {
   if (!await isAdminAuthed()) {
@@ -186,7 +209,13 @@ export async function POST(req: NextRequest) {
         if (match.kind === "update") {
           // Stock reports update ONLY the matching standard product's barcode,
           // price and stock. Existing photos, category and copy stay intact.
-          updates.push({ product: match.product, barcode: fields.barcode.trim(), price, stock });
+          updates.push({
+            product: match.product,
+            barcode: fields.barcode.trim(),
+            price,
+            stock,
+            threshold: readThreshold(fields.low_stock_threshold),
+          });
           matcher.accept(name, barcode, match.product.id);
           continue;
         }
@@ -219,6 +248,9 @@ export async function POST(req: NextRequest) {
           id: productId,
           slug,
           name,
+          ...(readThreshold(fields.low_stock_threshold) !== undefined
+            ? { lowStockThreshold: readThreshold(fields.low_stock_threshold) }
+            : {}),
           category: category as CategorySlug,
           price,
           unit,
@@ -268,49 +300,101 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ...report, imported: 0, updated: 0 });
     }
 
-    let updated = 0;
-    let imported = 0;
-    try {
-      // Never use saveProducts: it deletes other products. Costs stay private.
-      await saveProductCosts(purchaseCosts);
-      const db = await getDb();
-      const collection = db.collection(COLLECTIONS.PRODUCTS);
-      for (const { product, barcode, price, stock } of updates) {
-        // Optimistic guard: don't overwrite an edit made after the preview.
-        const changes: Record<string, unknown> = { price, stock };
-        if (barcode) changes.barcode = barcode;
-        const result = await collection.updateOne(
-          {
-            id: product.id,
-            price: product.price,
-            stock: product.stock,
-            barcode: product.barcode || { $in: [null, ""] },
-            $or: [{ variants: { $size: 0 } }, { variants: { $exists: false } }],
-          },
-          { $set: changes }
-        );
-        if (!result.matchedCount) {
-          throw new CatalogChangedError(`Existing product ${product.name} changed while importing. Refresh the preview and retry.`);
-        }
-        updated += 1;
-      }
-      if (candidates.length) {
-        const result = await collection.insertMany(
-          candidates.map((product, index) => ({ ...product, sortOrder: existing.length + index })),
-          { ordered: true }
-        );
-        imported = result.insertedCount;
-      }
-    } catch (error) {
-      console.error("[product import write]", error);
-      return NextResponse.json({
-        ...report,
-        updated,
-        error: error instanceof CatalogChangedError
-          ? `${error.message} ${updated ? "Some earlier rows were updated." : "No new products were inserted."}`
-          : "The import may have partially completed. Refresh Products and preview again before retrying; matching barcodes and names are skipped.",
-      }, { status: error instanceof CatalogChangedError ? 409 : 500 });
+    // One reference per import run, so every row it touches is traceable.
+    const importRef = `import:${new Date().toISOString()}`;
+
+    /*
+     * Translate the preview's updates into a plan that carries the *before*
+     * values, so a failed or interrupted import can be undone exactly.
+     */
+    const plannedUpdates: ImportUpdate[] = updates.map(({ product, barcode, price, stock, threshold }) => ({
+      productId: product.id,
+      productName: product.name,
+      before: {
+        price: product.price,
+        stock: product.stock,
+        barcode: product.barcode,
+        lowStockThreshold: product.lowStockThreshold,
+      },
+      after: {
+        price,
+        stock,
+        ...(barcode ? { barcode } : {}),
+        ...(threshold !== undefined ? { lowStockThreshold: threshold } : {}),
+      },
+    }));
+
+    const db = await getDb();
+    const client = await getMongoClient().catch(() => undefined);
+
+    /*
+     * All-or-nothing where the database can do transactions; staged and
+     * recoverable where it cannot. Either way a failure never leaves a
+     * half-applied catalogue behind.
+     */
+    const outcome = await runImport(
+      db,
+      {
+        updates: plannedUpdates,
+        creates: candidates.map((product, index) => ({
+          product: { ...product, sortOrder: existing.length + index },
+        })),
+        costs: purchaseCosts,
+        importRef,
+      },
+      { client: client ?? undefined }
+    );
+
+    if (!outcome.ok) {
+      console.error("[product import write]", outcome.reason);
+      return NextResponse.json(
+        {
+          ...report,
+          imported: 0,
+          updated: 0,
+          rolledBack: outcome.rolledBack,
+          recovered: outcome.recovered,
+          /*
+           * Rows whose stock moved after the import landed. They are left in
+           * place rather than overwritten with a pre-import snapshot, so the
+           * later sale survives. The operator is told which, because the
+           * catalogue is then not exactly what it was before the import.
+           */
+          ...(outcome.skippedNewerStock?.length
+            ? { skippedNewerStock: outcome.skippedNewerStock }
+            : {}),
+          /*
+           * Products the import created that were kept because an order or a
+           * stock movement uses them. They are the import's children but live
+           * ones, so removing them would break an order — a person decides.
+           */
+          ...(outcome.preservedProducts?.length
+            ? { preservedProducts: outcome.preservedProducts }
+            : {}),
+          error:
+            outcome.mode === "transactional"
+              ? `${outcome.reason} Nothing was applied — the import runs as a single transaction.`
+              : `${outcome.reason} ${outcome.rolledBack} already-applied row(s) were rolled back; ${
+                  outcome.recovered
+                    ? "the catalogue is unchanged."
+                    : "the rollback did not finish and will be retried by the recovery check."
+                }${
+                  outcome.skippedNewerStock?.length
+                    ? ` ${outcome.skippedNewerStock.length} product(s) had stock changes after the import and were deliberately left as they are — check them by hand.`
+                    : ""
+                }${
+                  outcome.preservedProducts?.length
+                    ? ` ${outcome.preservedProducts.length} product(s) created by this import were kept because they are in use; review them by hand.`
+                    : ""
+                }`,
+        },
+        { status: outcome.reason.includes("changed while importing") ? 409 : 500 }
+      );
     }
+
+    const updated = outcome.updated;
+    const imported = outcome.imported;
+
     revalidatePath("/");
     revalidatePath("/shop");
     revalidatePath("/admin");

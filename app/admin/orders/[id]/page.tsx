@@ -4,13 +4,15 @@ import { naira } from "@/lib/format";
 import StatusBadge from "@/components/StatusBadge";
 import { orderWaHref } from "@/lib/whatsapp";
 import OrderActions from "./OrderActions";
+import ReviewPanel from "./ReviewPanel";
 
 export default async function AdminOrderDetail({
   params,
 }: {
-  params: { id: string };
+  params: Promise<{ id: string }>;
 }) {
-  const order = await getOrder(params.id);
+  const { id } = await params;
+  const order = await getOrder(id);
 
   if (!order) {
     notFound();
@@ -133,6 +135,18 @@ export default async function AdminOrderDetail({
       <OrderActions
         id={order.id}
         status={order.status}
+      />
+
+      <ReviewPanel
+        id={order.id}
+        status={order.status}
+        paymentStatus={order.payment.status}
+        reviewState={order.review?.state}
+        reviewKind={order.review?.kind}
+        reviewReason={order.review?.reason}
+        awaitingReturn={order.review?.awaitingReturn}
+        returnReceived={order.review?.returnReceived}
+        refundReference={order.payment.refundReference}
       />
 
       <a

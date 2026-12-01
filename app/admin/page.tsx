@@ -7,7 +7,6 @@ import {
   Warehouse,
 } from "lucide-react";
 import {
-  LOW_STOCK_LIMIT,
   stockLevel,
   summarizeInventory,
   toInventoryItems,
@@ -106,7 +105,7 @@ export default async function AdminHome() {
     {
       label: "Needs restock",
       value: totals.attention.toLocaleString("en-NG"),
-      detail: `Out of stock or 1–${LOW_STOCK_LIMIT} left`,
+      detail: "Out, or at or below the item's alert level",
       icon: AlertTriangle,
     },
   ];
@@ -236,12 +235,12 @@ export default async function AdminHome() {
 
         <section className="min-w-0 rounded-2xl border border-stone-100 bg-white p-5 xl:col-span-3">
           <h3 className="font-semibold text-cocoa-800">Stock health</h3>
-          <p className="mt-1 text-xs text-stone-500">Options with more than {LOW_STOCK_LIMIT} units</p>
+          <p className="mt-1 text-xs text-stone-500">Options above their alert level</p>
           <svg
             viewBox="0 0 220 125"
             className="mx-auto mt-6 h-32 w-full max-w-[220px]"
             role="img"
-            aria-label={`${healthyPercent}% of options have more than ${LOW_STOCK_LIMIT} units`}
+            aria-label={`${healthyPercent}% of options are above their alert level`}
           >
             <path d="M20 110 A90 90 0 0 1 200 110" fill="none" stroke="#ffe5c7" strokeWidth="20" strokeLinecap="round" />
             <path

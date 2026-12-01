@@ -71,4 +71,10 @@ export const COLLECTIONS = {
   SUBSCRIBERS: "subscribers",
   STAFF: "staff",
   STAFF_ROLES: "staff_roles",
+  RESERVATIONS: "stock_reservations",
+  MOVEMENTS: "stock_movements",
+  PAYMENT_EVENTS: "payment_events",
+  STOCK_CLAIMS: "stock_restore_claims",
+  CHECKOUT_ATTEMPTS: "checkout_attempts",
+  IMPORT_BATCHES: "import_batches",
 } as const;

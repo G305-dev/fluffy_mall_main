@@ -8,9 +8,10 @@ export const metadata = { title: "Shop" };
 export default async function ShopPage({
   searchParams,
 }: {
-  searchParams: { q?: string };
+  searchParams: Promise<{ q?: string }>;
 }) {
-  const q = (searchParams.q || "").trim().toLowerCase();
+  const query = await searchParams;
+  const q = (query.q || "").trim().toLowerCase();
   const [products, categories] = await Promise.all([getProducts(), getAdminCategories()]);
   const filtered = q
     ? products.filter(
@@ -25,7 +26,7 @@ export default async function ShopPage({
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
       <p className="text-xs uppercase tracking-[0.22em] text-gold-600">Catalog</p>
       <h1 className="mt-2 break-words font-display text-3xl text-cocoa-800 sm:text-4xl">
-        {q ? `Results for “${searchParams.q}”` : "All products"}
+        {q ? `Results for “${query.q}”` : "All products"}
       </h1>
       <p className="mt-2 text-sm text-cocoa-700/70">{filtered.length} items</p>
       <div className="mt-6 flex flex-wrap gap-2">

@@ -1,27 +1,61 @@
 import { categoryName } from "@/lib/categories";
 import type { Product } from "@/lib/types";
+import {
+  DEFAULT_LOW_STOCK_THRESHOLD,
+  effectiveThreshold,
+  parseStockQuantity,
+  stockLevel,
+  type StockLevel,
+} from "@/lib/stock-validation";
 
-// A sellable product/variant with 1–5 units left needs attention.
-export const LOW_STOCK_LIMIT = 5;
+/** Kept for existing callers: the default when nothing is configured. */
+export const LOW_STOCK_LIMIT = DEFAULT_LOW_STOCK_THRESHOLD;
+
+/**
+ * The alert level that applies to one option: its own setting, then the
+ * product's, then the default of five.
+ */
+export function thresholdOf(
+  product: Pick<Product, "lowStockThreshold">,
+  variant?: { lowStockThreshold?: number | null } | null
+): number {
+  return effectiveThreshold({
+    variantThreshold: variant?.lowStockThreshold,
+    productThreshold: product.lowStockThreshold,
+  });
+}
 
 export type InventoryItem = {
   key: string;
   productId: string;
   productName: string;
   variantName: string;
+  variantId?: string;
   category: string;
   categoryLabel: string;
   barcode: string;
   stock: number;
   price: number;
+  /** The threshold that applies to this row. */
+  threshold: number;
+  level: StockLevel;
 };
 
-function nonNegativeNumber(value: unknown) {
-  const number = Number(value);
-  return Number.isFinite(number) && number > 0 ? number : 0;
+/**
+ * A stored quantity is shown as-is. A corrupt value is reported as 0 for
+ * display rather than crashing the screen, but nothing here writes to the
+ * database, so no bad value is ever created by reading.
+ */
+function displayStock(value: unknown): number {
+  try {
+    return parseStockQuantity(value);
+  } catch {
+    return 0;
+  }
 }
 
-// Count variants instead of their parent when variants exist so units are not double-counted.
+// Count variants instead of their parent when variants exist so units are not
+// double-counted.
 export function toInventoryItems(products: Product[]): InventoryItem[] {
   return products.flatMap((product) => {
     const shared = {
@@ -32,34 +66,47 @@ export function toInventoryItems(products: Product[]): InventoryItem[] {
     };
 
     if (product.variants?.length) {
-      return product.variants.map((variant, index) => ({
-        ...shared,
-        key: `${product.id}:${variant.id || index}`,
-        variantName: variant.name || "Option",
-        barcode: String(variant.barcode ?? "").trim(),
-        stock: nonNegativeNumber(variant.stock),
-        price: nonNegativeNumber(variant.price) || nonNegativeNumber(product.price),
-      }));
+      return product.variants.map((variant, index) => {
+        const stock = displayStock(variant.stock);
+        const threshold = effectiveThreshold({
+          variantThreshold: variant.lowStockThreshold,
+          productThreshold: product.lowStockThreshold,
+        });
+        return {
+          ...shared,
+          key: `${product.id}:${variant.id || index}`,
+          variantName: variant.name || "Option",
+          variantId: variant.id,
+          barcode: String(variant.barcode ?? "").trim(),
+          stock,
+          price: displayStock(variant.price) || displayStock(product.price),
+          threshold,
+          level: stockLevel(stock, threshold),
+        };
+      });
     }
 
+    const stock = displayStock(product.stock);
+    const threshold = effectiveThreshold({
+      productThreshold: product.lowStockThreshold,
+    });
     return [{
       ...shared,
       key: product.id,
       variantName: "",
       barcode: String(product.barcode ?? "").trim(),
-      stock: nonNegativeNumber(product.stock),
-      price: nonNegativeNumber(product.price),
+      stock,
+      price: displayStock(product.price),
+      threshold,
+      level: stockLevel(stock, threshold),
     }];
   });
 }
 
-export type StockLevel = "healthy" | "low" | "out";
+export type { StockLevel };
 
-export function stockLevel(stock: number): StockLevel {
-  if (stock <= 0) return "out";
-  if (stock <= LOW_STOCK_LIMIT) return "low";
-  return "healthy";
-}
+/** Re-exported so existing imports keep working. */
+export { stockLevel };
 
 export function summarizeInventory(items: InventoryItem[]) {
   const summary = {
@@ -69,11 +116,14 @@ export function summarizeInventory(items: InventoryItem[]) {
     low: 0,
     out: 0,
     coded: 0,
+    threshold: DEFAULT_LOW_STOCK_THRESHOLD,
   };
 
   for (const item of items) {
     summary.units += item.stock;
-    summary[stockLevel(item.stock)] += 1;
+    if (item.level === "low") summary.low += 1;
+    else if (item.level === "out") summary.out += 1;
+    else summary.healthy += 1;
     if (item.barcode) summary.coded += 1;
   }
 

@@ -3,8 +3,9 @@ import { notFound } from "next/navigation";
 import ProductView from "./ProductView";
 import ProductCard from "@/components/ProductCard";
 
-export async function generateMetadata({ params }: { params: { slug: string } }) {
-  const product = await getProductBySlug(params.slug);
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const product = await getProductBySlug(slug);
   if (!product) return { title: "Product" };
   return {
     title: product.name,
@@ -21,12 +22,16 @@ export default async function ProductPage({
   params,
   searchParams,
 }: {
-  params: { slug: string };
-  searchParams?: { variant?: string | string[] };
+  params: Promise<{ slug: string }>;
+  searchParams?: Promise<{ variant?: string | string[] }>;
 }) {
-  const product = await getProductBySlug(params.slug);
+  const [{ slug }, resolvedSearchParams] = await Promise.all([
+    params,
+    searchParams || Promise.resolve(undefined),
+  ]);
+  const product = await getProductBySlug(slug);
   if (!product) notFound();
-  const initialVariantId = typeof searchParams?.variant === "string" ? searchParams.variant : undefined;
+  const initialVariantId = typeof resolvedSearchParams?.variant === "string" ? resolvedSearchParams.variant : undefined;
   const related = (await getProducts())
     .filter((p) => p.category === product.category && p.id !== product.id)
     .slice(0, 4);

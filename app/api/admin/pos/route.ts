@@ -3,7 +3,9 @@ import { NextRequest, NextResponse } from "next/server";
 import { isStaffAuthed } from "@/lib/auth";
 import { makeOrderId } from "@/lib/db";
 import { COLLECTIONS, getDb, getMongoClient } from "@/lib/mongo";
+import { recordMovement } from "@/lib/stock-movements";
 import { resolveAvailableOrderItems, StockUnavailableError } from "@/lib/product-availability";
+import { notClaimedFilter, touchInc, touchOn } from "@/lib/inventory/product-touch";
 import type { Order, Product } from "@/lib/types";
 
 type PosSelection = {
@@ -115,19 +117,59 @@ export async function POST(req: NextRequest) {
       const requestedItems = Array.from(selections.values());
       const items = resolveAvailableOrderItems(requestedItems, products);
 
+      /*
+       * Read the quantities before the sale so the audit record can state the
+       * before and after figures. The read and the conditional update are both
+       * inside the transaction, so nothing can slip between them.
+       */
+      const beforeQuantities = new Map<string, number>();
+      for (const requested of requestedItems) {
+        const snapshot = products.find((product) => product.id === requested.productId);
+        if (!snapshot) continue;
+        const key = JSON.stringify([requested.productId, requested.variantId || ""]);
+        if (requested.variantId) {
+          const variant = (snapshot.variants || []).find(
+            (entry: { id: string; stock: number }) => entry.id === requested.variantId
+          );
+          beforeQuantities.set(key, Number(variant?.stock ?? 0));
+        } else {
+          beforeQuantities.set(key, Number(snapshot.stock ?? 0));
+        }
+      }
+
       for (let index = 0; index < requestedItems.length; index += 1) {
         const requested = requestedItems[index];
+        /*
+         * A product claimed by an import rollback is being removed. Selling it
+         * would leave the POS receipt referencing a deleted product, so the
+         * claim is part of the filter and the write cannot land.
+         */
         const query = requested.variantId
           ? {
               id: requested.productId,
               variants: {
                 $elemMatch: { id: requested.variantId, stock: { $gte: requested.qty } },
               },
+              ...notClaimedFilter(),
             }
-          : { id: requested.productId, stock: { $gte: requested.qty } };
+          : {
+              id: requested.productId,
+              stock: { $gte: requested.qty },
+              ...notClaimedFilter(),
+            };
+        /*
+         * The revision bump rides in the same update, so the sale and its
+         * "this product changed" evidence are atomic.
+         */
         const update = requested.variantId
-          ? { $inc: { "variants.$.stock": -requested.qty } }
-          : { $inc: { stock: -requested.qty } };
+          ? {
+              $inc: { "variants.$.stock": -requested.qty, ...touchInc() },
+              $set: touchOn("pos_sale"),
+            }
+          : {
+              $inc: { stock: -requested.qty, ...touchInc() },
+              $set: touchOn("pos_sale"),
+            };
         const result = await productCollection.updateOne(query, update, {
           session,
         });
@@ -172,6 +214,33 @@ export async function POST(req: NextRequest) {
       };
 
       await db.collection(COLLECTIONS.ORDERS).insertOne(order, { session });
+
+      /*
+       * One movement per line, written in the same transaction as the sale so
+       * the history cannot disagree with the stock.
+       */
+      for (const item of items) {
+        const key = JSON.stringify([item.productId, item.variantId || ""]);
+        const before = beforeQuantities.get(key);
+        if (before === undefined) continue;
+        await recordMovement(
+          db,
+          {
+            productId: item.productId,
+            variantId: item.variantId,
+            before,
+            after: before - item.qty,
+            delta: -item.qty,
+            reason: `POS sale ${orderId}`,
+            source: "pos_sale",
+            reference: orderId,
+            actor: "staff",
+            claimKey: `pos:${orderId}:${item.productId}:${item.variantId || "default"}`,
+          },
+          session
+        );
+      }
+
       await requests.updateOne({ _id: requestKey }, { $set: { order } }, { session });
       createdOrder = order;
     });

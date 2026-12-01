@@ -8,9 +8,14 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "seed": "node scripts/seed.mjs",
-    "reset": "node scripts/reset.mjs",
-    "db-check": "node scripts/db-check.mjs"
+    "seed": "tsx scripts/seed.mjs",
+    "reset": "tsx scripts/reset.mjs",
+    "db-check": "tsx scripts/db-check.mjs",
+    "inventory:release": "tsx scripts/release-expired.mjs",
+    "inventory:indexes": "tsx scripts/inventory-indexes.mjs",
+    "inventory:verify": "tsx scripts/inventory-verify.mjs",
+    "test": "tsx --test tests/*.test.mjs",
+    "inventory:recover": "tsx scripts/inventory-recover.mjs"
   },
   "dependencies": {
     "@vercel/blob": "^2.8.0",
@@ -18,7 +23,7 @@
     "exceljs": "^4.4.0",
     "lucide-react": "^1.34.0",
     "mongodb": "^6.9.0",
-    "next": "14.2.5",
+    "next": "^15.5.29",
     "react": "^18",
     "react-dom": "^18"
   },
@@ -27,9 +32,21 @@
     "@types/react": "^18",
     "@types/react-dom": "^18",
     "eslint": "^8",
-    "eslint-config-next": "14.2.5",
-    "postcss": "^8",
+    "eslint-config-next": "^15.5.29",
+    "postcss": "^8.5.26",
     "tailwindcss": "^3.4.1",
+    "tsx": "^4.23.15",
     "typescript": "^5"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.26"
+    },
+    "exceljs": {
+      "uuid": "^11.1.1"
+    },
+    "@vercel/oidc": {
+      "@vercel/cli-config": "0.3.6"
+    }
   }
 }
