@@ -594,7 +594,7 @@ export default function CheckoutPage() {
           <div className="flex justify-between text-sage-600">
             <dt>
               Pickup discount (
-              {settings.pickupDiscountPercent}%)
+              {quote.pickupDiscountPercent}%)
             </dt>
 
             <dd>
@@ -609,9 +609,7 @@ export default function CheckoutPage() {
           <dd>
             {fulfilment === "pickup"
               ? "Pickup"
-              : zone === "outside"
-                ? "To be communicated"
-                : quote.freeDelivery
+              : quote.freeDelivery
                   ? "Free"
                   : naira(
                       quote.deliveryFee
@@ -626,9 +624,9 @@ export default function CheckoutPage() {
       </dl>
 
       {fulfilment === "delivery" &&
-        zone === "outside" && (
+        zone === "outside" && !quote.freeDelivery && (
           <p className="mt-4 rounded-2xl bg-amber-50 p-3 text-xs leading-relaxed text-amber-900">
-            The outside-Lagos delivery fee will be communicated by phone call or WhatsApp.
+            Outside-Lagos delivery uses the fee configured by the store.
           </p>
         )}
     </aside>

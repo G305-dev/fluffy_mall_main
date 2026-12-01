@@ -193,16 +193,10 @@ export async function POST(
   });
 
   /*
-   * Only eligible new customer accounts can claim
-   * the discount. The claim is atomic and happens
-   * when this order is created.
+   * Prepare the discount from the account snapshot. The one-time claim is
+   * made only after the order and stock reservation have succeeded.
    */
-  const discountClaimed =
-    await claimNewCustomerDiscount(
-      session.email
-    );
-
-  const discount = discountClaimed
+  const discountCandidate = account.newCustomerOfferEligible && !account.newCustomerDiscountUsedAt
     ? roundMoney(
         subtotal *
           (NEW_CUSTOMER_DISCOUNT_PERCENT / 100)
@@ -210,7 +204,7 @@ export async function POST(
     : 0;
 
   const total = roundMoney(
-    Math.max(0, quote.total - discount)
+    Math.max(0, quote.total - discountCandidate)
   );
 
   /*
@@ -274,8 +268,8 @@ export async function POST(
         fulfilment,
         zone,
         subtotal,
-        discount,
-        discountPercent: discountClaimed ? NEW_CUSTOMER_DISCOUNT_PERCENT : 0,
+        discount: discountCandidate,
+        discountPercent: discountCandidate > 0 ? NEW_CUSTOMER_DISCOUNT_PERCENT : 0,
         deliveryFee: quote.deliveryFee,
         pickupDiscount: quote.pickupDiscount,
         total,
@@ -310,9 +304,47 @@ export async function POST(
     );
   }
 
+  let order = placed.order;
+  if ((order.discount || 0) > 0) {
+    // Keying the claim to the order keeps a retry safe if the process stopped
+    // after reserving stock but before recording the discount claim.
+    const discountClaimed = await claimNewCustomerDiscount(session.email, order.id);
+
+    // Another checkout may have claimed the one-time offer first. Correct
+    // this order before the customer can start payment.
+    if (!discountClaimed) {
+      const fullTotal = roundMoney(quote.total);
+      const updated = await db.collection("orders").updateOne(
+        { id: order.id, status: "pending_payment", "payment.status": "pending" },
+        {
+          $set: {
+            discount: 0,
+            discountPercent: 0,
+            total: fullTotal,
+            "payment.amount": fullTotal,
+            updatedAt: new Date().toISOString(),
+          },
+        }
+      );
+      if (updated.modifiedCount !== 1) {
+        return NextResponse.json(
+          { error: "Could not finalize the checkout total. Please retry checkout." },
+          { status: 503 }
+        );
+      }
+      order = {
+        ...order,
+        discount: 0,
+        discountPercent: 0,
+        total: fullTotal,
+        payment: { ...order.payment, amount: fullTotal },
+      };
+    }
+  }
+
   return NextResponse.json({
     order: {
-      ...placed.order,
+      ...order,
       reservationExpiresAt: placed.reservationExpiresAt.toISOString(),
       holdMinutes: Math.round(RESERVATION_TTL_MS / 60000),
     },

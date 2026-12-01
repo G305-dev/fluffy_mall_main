@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { getDb } from "@/lib/mongo";
 import { getOrder } from "@/lib/db";
-import { sendPaymentEmail } from "@/lib/email";
+import { notifyPaymentOnce } from "@/lib/payments/notifications";
 import { orderIdFromReference } from "@/lib/payments/reference";
 import {
   reconcileFailedPayment,
@@ -82,7 +82,7 @@ export async function POST(req: NextRequest) {
       });
 
       if (result.outcome === "paid" || result.outcome === "needs_review") {
-        await notifyOnce(db, orderId, "success");
+        await notifyPaymentOnce(db, orderId, "success");
       } else if (result.outcome === "amount_mismatch") {
         console.warn(`[paystack] amount mismatch for ${orderId}: ${result.note}`);
       }
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
       reason: "Paystack reported a failed charge.",
     });
     if (outcome.released) {
-      await notifyOnce(db, orderId, "failure");
+      await notifyPaymentOnce(db, orderId, "failure");
     }
     return NextResponse.json({ received: true, outcome: outcome.outcome });
   } catch (error) {
@@ -107,23 +107,5 @@ export async function POST(req: NextRequest) {
      */
     console.error("[paystack] webhook processing failed", error);
     return NextResponse.json({ error: "Processing failed; retry." }, { status: 500 });
-  }
-}
-
-async function notifyOnce(db: Awaited<ReturnType<typeof getDb>>, orderId: string, kind: "success" | "failure") {
-  const orders = db.collection("orders");
-  const claim = await orders.updateOne(
-    { id: orderId, customerNotified: { $ne: true } },
-    { $set: { customerNotified: true } }
-  );
-  if (claim.modifiedCount !== 1) return;
-
-  const order = await getOrder(orderId);
-  if (!order) return;
-
-  try {
-    await sendPaymentEmail(order, kind);
-  } catch {
-    await orders.updateOne({ id: orderId }, { $set: { customerNotified: false } });
   }
 }
