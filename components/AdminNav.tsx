@@ -5,6 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { AdminRole } from "@/lib/admin-session-token";
+import { isAdminRole } from "@/lib/admin-staff";
 import {
   BarChart3,
   Moon,
@@ -24,6 +25,7 @@ import {
   ShoppingBag,
   ShoppingCart,
   UsersRound,
+  Wallet,
   Warehouse,
   X,
 } from "lucide-react";
@@ -167,6 +169,22 @@ function NavigationLinks({
         Workspace
       </p>
       {renderLink(PRIMARY_LINKS[0])}
+
+      {/*
+        Business dashboard: Admin only.
+
+        Hiding this link is a courtesy, not the security boundary. The page and
+        the API both check the role on the server, so anyone else who types the
+        URL is refused — the link simply spares them the pointless detour.
+      */}
+      {isAdminRole(role)
+        ? renderLink({
+            href: "/admin/business",
+            label: "Business dashboard",
+            icon: Wallet,
+          } as (typeof ALL_LINKS)[number])
+        : null}
+
       {renderLink(POS_LINK)}
 
       {role !== "sales_representative" && (
