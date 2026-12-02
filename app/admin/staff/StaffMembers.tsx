@@ -168,7 +168,10 @@ export default function StaffMembers() {
       </div>
 
       <div className="rounded-xl border border-orange-100 bg-orange-50 p-4 text-sm text-orange-950">
-        <strong>Access levels:</strong> Admin manages staff and has full access. Manager, Accountant, CFO, and custom roles can use the existing admin areas. Sales representatives can access Orders and Point of sale only.
+        <strong>Access levels:</strong> Admin manages staff and has full access,
+        and is the only role that can open the business dashboard. Manager,
+        Accountant, CFO, and custom roles can use the existing admin areas. Sales
+        representatives can access Orders and Point of sale only.
       </div>
       {notice && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-800">{notice}</p>}
       {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}

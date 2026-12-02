@@ -37,6 +37,20 @@ export function adminAccessForRole(role: string): "admin" | "manager" | "sales_r
   return "manager";
 }
 
+/**
+ * The single source of truth for "may this person see the business dashboard".
+ *
+ * The project already has an Admin role that controls the system, so that is
+ * what protects these figures — no new role is introduced.
+ *
+ * Exact match on purpose. No substring or prefix matching, no "role contains
+ * admin", and no falling back to the broader access level: a Manager, an
+ * Accountant, a CFO, a Sales representative and every custom role are refused.
+ */
+export function isAdminRole(role: string | null | undefined): boolean {
+  return typeof role === "string" && canonicalStaffRole(role) === "admin";
+}
+
 export function isBuiltInStaffRole(value: unknown): value is string {
   return typeof value === "string" &&
     BUILT_IN_STAFF_ROLES.some((role) => role.key === value);

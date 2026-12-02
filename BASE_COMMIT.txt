@@ -1,0 +1,7 @@
+Base commit: 7ada3ee2d98e6cf14745f78e06291386e1e715e3
+Resolved from: https://github.com/G305-dev/fluffy_mall_main  (origin/main)
+Verified with: git fetch origin main && git rev-parse origin/main
+
+Apply these files verbatim on top of that commit. No other file is needed.
+Do NOT apply the earlier round8-business-dashboard.zip to this branch:
+it is based on eec0cd5 and would revert merged work.
