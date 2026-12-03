@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Banknote, CheckCircle2, Clock3, ShoppingBag, XCircle } from "lucide-react";
 import { naira } from "@/lib/format";
+import { cacheAdminOrders, readPendingSales, type OfflineSale } from "@/lib/offline-pos";
 import type { Order } from "@/lib/types";
 import OrdersTable, { type ChannelFilter, type StatusFilter } from "./OrdersTable";
 import AddOrderButton from "./AddOrderButton";
@@ -305,6 +306,40 @@ export default function OrdersDashboard({
   isAdmin: boolean;
   sellable: { key: string; productId: string; variantId: string; label: string; price: number; stock: number }[];
 }) {
+  const [isOnline, setIsOnline] = useState(true);
+  const [ordersSavedAt, setOrdersSavedAt] = useState("");
+  const [pendingOfflineSales, setPendingOfflineSales] = useState<OfflineSale[]>([]);
+
+  useEffect(() => {
+    const refreshLocalSales = () => {
+      void readPendingSales().then(setPendingOfflineSales).catch(() => setPendingOfflineSales([]));
+    };
+    const updateOnline = () => {
+      setIsOnline(navigator.onLine);
+      refreshLocalSales();
+    };
+    updateOnline();
+    window.addEventListener("online", updateOnline);
+    window.addEventListener("offline", updateOnline);
+    window.addEventListener("focus", refreshLocalSales);
+    document.addEventListener("visibilitychange", refreshLocalSales);
+    return () => {
+      window.removeEventListener("online", updateOnline);
+      window.removeEventListener("offline", updateOnline);
+      window.removeEventListener("focus", refreshLocalSales);
+      document.removeEventListener("visibilitychange", refreshLocalSales);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isOnline || !navigator.onLine) return;
+    let active = true;
+    void cacheAdminOrders(orders)
+      .then((savedAt) => { if (active) setOrdersSavedAt(savedAt); })
+      .catch(() => undefined);
+    return () => { active = false; };
+  }, [orders, isOnline]);
+
   const today = dayKey(nowISO);
   const recentStart = shiftDay(today, -29);
   const channelOrders = useMemo(
@@ -421,7 +456,7 @@ export default function OrdersDashboard({
             * endpoint it posts to refuses them as well.
             */}
           <div className="mt-3">
-            <AddOrderButton items={sellable} canCreate={isAdmin} />
+            <AddOrderButton items={sellable} canCreate={isAdmin && isOnline} />
           </div>
         </div>
         <div className="flex flex-col gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm sm:flex-row sm:items-center">
@@ -448,6 +483,34 @@ export default function OrdersDashboard({
           )}
         </div>
       </div>
+      {!isOnline && (
+        <div role="status" className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Offline view only. This order list may be out of date
+          {ordersSavedAt ? `; last saved ${new Date(ordersSavedAt).toLocaleString("en-NG")}` : ""}.
+          Order changes and payment actions need internet.
+        </div>
+      )}
+      {pendingOfflineSales.length > 0 && (
+        <section className="rounded-xl border border-amber-300 bg-amber-50 p-4" aria-label="POS sales waiting to sync">
+          <h2 className="font-semibold text-amber-950">POS sales waiting to sync</h2>
+          <p className="mt-1 text-xs text-amber-900">These sales are saved on this desktop and are not confirmed server orders yet.</p>
+          <ul className="mt-3 divide-y divide-amber-200">
+            {pendingOfflineSales.map((sale) => (
+              <li key={sale.key} className="py-2 text-sm text-amber-950">
+                <strong>{sale.summary.customerName || "Walk-in customer"}</strong>
+                <span className="mx-2">·</span>{new Date(sale.createdAt).toLocaleString("en-NG")}
+                <div className="mt-1 text-xs">{sale.summary.items.map((item) => `${item.qty} × ${item.name}`).join(", ")}</div>
+                <div className="mt-1 text-xs font-semibold">{naira(sale.summary.total)} · {sale.status === "needs_review" ? "Needs review after sync" : "Pending sync"}</div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {isOnline && ordersSavedAt && (
+        <p className="text-xs text-stone-500" role="status">
+          Offline order list saved {new Date(ordersSavedAt).toLocaleString("en-NG")}.
+        </p>
+      )}
       {period === "custom" && (
         <div className="flex flex-wrap items-center gap-3 rounded-xl border border-stone-200 bg-white p-3 text-sm">
           <label className="flex items-center gap-2">
@@ -523,6 +586,7 @@ export default function OrdersDashboard({
         initialChannel={initialChannel}
         today={today}
         isAdmin={isAdmin}
+        isOnline={isOnline}
       />
     </div>
   );

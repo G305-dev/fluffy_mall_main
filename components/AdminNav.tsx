@@ -241,7 +241,11 @@ function NavigationLinks({
       <div className={`flex items-center rounded-xl ${ordersActive ? "bg-[#ff8200] text-white shadow-sm" : "text-stone-600"}`}>
         <Link
           href="/admin/orders"
-          onClick={onNavigate}
+          onClick={(event) => {
+            onNavigate?.();
+            event.preventDefault();
+            window.location.assign(event.currentTarget.href);
+          }}
           aria-current={ordersActive ? "page" : undefined}
           className={`flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 ${ordersActive ? "hover:bg-white/10" : "hover:bg-orange-50 hover:text-cocoa-800"}`}
         >
@@ -269,7 +273,11 @@ function NavigationLinks({
             <Link
               key={label}
               href={href}
-              onClick={onNavigate}
+              onClick={(event) => {
+                onNavigate?.();
+                event.preventDefault();
+                window.location.assign(event.currentTarget.href);
+              }}
               className="block rounded-lg px-2 py-2 text-xs font-medium text-stone-600 hover:bg-orange-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500"
             >
               {label}

@@ -1,8 +1,11 @@
 import type { PosCatalogItem } from "@/lib/pos-catalog";
+import type { Order } from "@/lib/types";
 
 const DB_NAME = "fluffy-pos-offline";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const CATALOG_KEY = "current";
+const ORDERS_KEY = "current";
+const OFFLINE_ORDER_LIMIT = 500;
 
 export type OfflineSaleBody = {
   items: Array<{ productId: string; variantId?: string; qty: number; expectedUnitPrice: number }>;
@@ -34,6 +37,19 @@ type CatalogSnapshot = {
   syncedAt: string;
 };
 
+export type OfflineOrdersSnapshot = {
+  id: string;
+  orders: OfflineOrderView[];
+  syncedAt: string;
+  truncated: boolean;
+};
+
+export type OfflineOrderView = Pick<Order, "id" | "createdAt" | "total" | "status" | "channel"> & {
+  customer: Pick<Order["customer"], "name">;
+  items: Array<Pick<Order["items"][number], "name" | "qty" | "variantName">>;
+  payment: Pick<Order["payment"], "method" | "status">;
+};
+
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("Offline storage is unavailable in this browser."));
   return new Promise((resolve, reject) => {
@@ -45,10 +61,75 @@ function openDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore("pending-sales", { keyPath: "key" });
         store.createIndex("createdAt", "createdAt");
       }
+      if (!db.objectStoreNames.contains("orders-snapshot")) {
+        db.createObjectStore("orders-snapshot", { keyPath: "id" });
+      }
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error || new Error("Could not open offline storage."));
   });
+}
+
+/** Save a bounded, read-only snapshot for the offline Orders screen. */
+export async function cacheAdminOrders(orders: Order[]): Promise<string> {
+  const sorted = [...orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const snapshot: OfflineOrdersSnapshot = {
+    id: ORDERS_KEY,
+    orders: sorted.slice(0, OFFLINE_ORDER_LIMIT).map((order) => ({
+      id: order.id,
+      createdAt: order.createdAt,
+      total: order.total,
+      status: order.status,
+      channel: order.channel,
+      customer: {
+        name: order.customer.name,
+      },
+      items: order.items.map((item) => ({
+        name: item.name,
+        qty: item.qty,
+        ...(item.variantName ? { variantName: item.variantName } : {}),
+      })),
+      payment: {
+        method: order.payment.method,
+        status: order.payment.status,
+      },
+    })),
+    syncedAt: new Date().toISOString(),
+    truncated: sorted.length > OFFLINE_ORDER_LIMIT,
+  };
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("orders-snapshot", "readwrite");
+    tx.objectStore("orders-snapshot").put(snapshot);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("Could not save orders for offline viewing."));
+    tx.onabort = () => reject(tx.error || new Error("Saving offline orders was interrupted."));
+  });
+  db.close();
+  return snapshot.syncedAt;
+}
+
+export async function readAdminOrders(): Promise<OfflineOrdersSnapshot | null> {
+  const db = await openDb();
+  const snapshot = await new Promise<OfflineOrdersSnapshot | null>((resolve, reject) => {
+    const request = db.transaction("orders-snapshot", "readonly").objectStore("orders-snapshot").get(ORDERS_KEY);
+    request.onsuccess = () => resolve((request.result as OfflineOrdersSnapshot | undefined) || null);
+    request.onerror = () => reject(request.error || new Error("Could not read saved orders."));
+  });
+  db.close();
+  return snapshot;
+}
+
+export async function clearCachedAdminOrders(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction("orders-snapshot", "readwrite");
+    tx.objectStore("orders-snapshot").clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error("Could not clear saved orders."));
+  });
+  db.close();
 }
 
 export async function cachePosCatalog(items: PosCatalogItem[]): Promise<string> {
@@ -196,6 +277,7 @@ export async function clearCachedPosCatalog(): Promise<void> {
 /** Remove the cached protected screen and catalogue after a real logout. */
 export async function clearPosPrivateCache(): Promise<void> {
   await clearCachedPosCatalog().catch(() => undefined);
+  await clearCachedAdminOrders().catch(() => undefined);
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   const registration = await navigator.serviceWorker.getRegistration().catch(() => undefined);
   const worker = navigator.serviceWorker.controller || registration?.active;

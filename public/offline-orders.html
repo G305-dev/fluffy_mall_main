@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="theme-color" content="#ff8200">
+    <title>Orders · Fluffy’n’Yummy Mall</title>
+    <style>
+      :root{font-family:Arial,sans-serif;color:#302019;background:#fff9f2}*{box-sizing:border-box}body{margin:0;padding:20px}main{max-width:1120px;margin:auto}.top,.panel{background:#fff;border:1px solid #eadfd4;border-radius:16px;padding:18px;margin-bottom:14px}.top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}h1{font-size:25px;margin:0 0 6px}h2{font-size:18px;margin:0 0 12px}.muted{color:#665b55;font-size:13px}.banner{background:#fff5d6;border:1px solid #efd27b;border-radius:10px;padding:12px;margin-bottom:14px;font-size:14px;line-height:1.5}.tools{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}.tools input,.tools select{font:inherit;padding:10px;border:1px solid #d8cec4;border-radius:9px;background:white;min-width:190px}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;min-width:760px;font-size:13px}th,td{text-align:left;padding:11px;border-bottom:1px solid #eee7e1;vertical-align:top}th{background:#faf7f4;color:#665b55}.tag{display:inline-block;border-radius:20px;background:#f3eee8;padding:4px 8px;font-size:11px}.pending{background:#fff5d6;border-color:#efd27b}.empty{padding:25px;text-align:center;color:#665b55}a.button{display:inline-block;background:#ff8200;color:white;text-decoration:none;padding:10px 14px;border-radius:9px;font-weight:bold}#pending-sales article{border-top:1px solid #eee7e1;padding:10px 0;line-height:1.5}
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="top">
+        <div><h1>Orders</h1><div class="muted">Saved order list for offline viewing</div></div>
+        <a class="button" href="/admin/pos">Back to POS</a>
+      </header>
+      <div class="banner" role="status">You are offline. This is a read-only snapshot and may not include recent changes. Order, payment, and fulfilment actions need internet.</div>
+      <section class="panel">
+        <div id="sync-time" class="muted">Loading saved order list…</div>
+        <div class="tools">
+          <input id="search" type="search" placeholder="Search order, customer or item" aria-label="Search saved orders">
+          <select id="channel" aria-label="Filter by order source"><option value="all">All sources</option><option value="website">Website</option><option value="pos">POS</option><option value="admin">Admin entered</option></select>
+        </div>
+        <div id="orders" class="scroll"></div>
+      </section>
+      <section class="panel">
+        <h2>POS sales waiting to sync</h2>
+        <div class="muted">These are local pending sales, not yet confirmed as server orders.</div>
+        <div id="pending-sales"></div>
+      </section>
+    </main>
+    <script src="/offline-orders.js" defer></script>
+  </body>
+</html>
