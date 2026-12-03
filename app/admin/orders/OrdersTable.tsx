@@ -8,9 +8,10 @@ import { naira } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/status";
 import type { Order, OrderStatus } from "@/lib/types";
 import StatusBadge from "@/components/StatusBadge";
+import OrderActionMenu from "./OrderActionMenu";
 
 export type StatusFilter = "all" | "pending" | OrderStatus;
-export type ChannelFilter = "all" | "website" | "pos";
+export type ChannelFilter = "all" | "website" | "pos" | "admin";
 type MethodFilter = "all" | "paystack" | "bank";
 type FulfilmentFilter = "all" | "delivery" | "pickup";
 
@@ -29,6 +30,10 @@ function paymentLabel(method: string) {
     : method === "bank"
       ? "Bank transfer"
       : method;
+}
+
+function orderSourceLabel(channel: Order["channel"]) {
+  return channel === "pos" ? "Store sale" : channel === "admin" ? "Admin entered" : "Website";
 }
 
 function formatDate(value: string) {
@@ -79,11 +84,14 @@ export default function OrdersTable({
   initialStatus,
   initialChannel,
   today,
+  isAdmin,
 }: {
   orders: Order[];
   initialStatus: StatusFilter;
   initialChannel: ChannelFilter;
   today: string;
+  /** Presentation only — the server re-checks the role on every action. */
+  isAdmin?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>(initialStatus);
@@ -109,7 +117,8 @@ export default function OrdersTable({
       ) {
         return false;
       }
-      if (channel !== "all" && (order.channel === "pos" ? "pos" : "website") !== channel) {
+      const source = order.channel || "website";
+      if (channel !== "all" && source !== channel) {
         return false;
       }
       if (method !== "all" && order.payment.method !== method) return false;
@@ -190,6 +199,7 @@ export default function OrdersTable({
       "Phone",
       "Items",
       "Total (NGN)",
+      "Order source",
       "Payment method",
       "Payment status",
       "Order status",
@@ -211,6 +221,7 @@ export default function OrdersTable({
         )
         .join(" | "),
       order.total,
+      orderSourceLabel(order.channel),
       paymentLabel(order.payment.method),
       order.payment.status,
       STATUS_LABEL[order.status],
@@ -299,6 +310,7 @@ export default function OrdersTable({
           <option value="all">All orders</option>
           <option value="pos">Store sales</option>
           <option value="website">Website sales</option>
+          <option value="admin">Admin-entered orders</option>
         </select>
 
         <label className="sr-only" htmlFor="orders-payment">
@@ -392,6 +404,11 @@ export default function OrdersTable({
                     In-store
                   </span>
                 )}
+                {order.channel === "admin" && (
+                  <span className="ml-2 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                    Admin entered
+                  </span>
+                )}
                 <p className="mt-1 break-words text-stone-600">
                   {order.customer.name} · {order.customer.email}
                 </p>
@@ -470,6 +487,11 @@ export default function OrdersTable({
                       In-store
                     </span>
                   )}
+                  {order.channel === "admin" && (
+                    <span className="ml-2 rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-800">
+                      Admin entered
+                    </span>
+                  )}
                 </td>
                 <td className="max-w-44 px-3 py-3">
                   <p
@@ -501,12 +523,23 @@ export default function OrdersTable({
                   {formatDate(order.createdAt)}
                 </td>
                 <td className="px-3 py-3">
-                  <Link
-                    href={`/admin/orders/${encodeURIComponent(order.id)}`}
-                    className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-50"
-                  >
-                    View
-                  </Link>
+                  {/*
+                    * The single "View" link becomes the action menu from the
+                    * screenshot. Every role keeps View; Edit appears only for
+                    * an Admin.
+                    */}
+                  <div className="flex items-center gap-1.5">
+                    <Link
+                      href={`/admin/orders/${encodeURIComponent(order.id)}`}
+                      className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-50"
+                    >
+                      View
+                    </Link>
+                    <OrderActionMenu
+                      orderId={order.id}
+                      flags={{ canEdit: Boolean(isAdmin) }}
+                    />
+                  </div>
                 </td>
               </tr>
             ))}

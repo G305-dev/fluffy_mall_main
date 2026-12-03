@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { naira } from "@/lib/format";
+import { validateCustomerPhone } from "@/lib/customer-phone";
 import { hasVariants } from "@/lib/product-availability";
 import type { Product } from "@/lib/types";
 import { categoryName } from "@/lib/categories";
@@ -91,6 +92,7 @@ export default function PosWorkspace({
   const [cart, setCart] = useState<CartLine[]>([]);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [phoneError, setPhoneError] = useState("");
   const [paymentReference, setPaymentReference] = useState("");
   const [confirmedReceived, setConfirmedReceived] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -178,7 +180,7 @@ export default function PosWorkspace({
       sessionStorage.removeItem(PENDING_SALE_KEY);
       setPendingSale(null);
       setReceipt({ id: String(order.id), total: Number(order.total) });
-      setCart([]); setCustomerName(""); setCustomerPhone(""); setPaymentReference("");
+      setCart([]); setCustomerName(""); setCustomerPhone(""); setPhoneError(""); setPaymentReference("");
       setConfirmedReceived(false); setQuery(""); setCategory("all");
       router.refresh();
     } catch (submitError) {
@@ -190,6 +192,19 @@ export default function PosWorkspace({
 
   function completeSale() {
     if (pendingSale || submitting) return;
+
+    /*
+     * Check the number in the form as well as on the server. The server check
+     * is what protects the data; this one just saves a round trip and puts the
+     * message next to the field.
+     */
+    const phone = validateCustomerPhone(customerPhone);
+    if (!phone.ok) {
+      setPhoneError(phone.error);
+      setError("");
+      return;
+    }
+    setPhoneError("");
     try {
       const saved = sessionStorage.getItem(PENDING_SALE_KEY);
       if (saved) {
@@ -206,7 +221,7 @@ export default function PosWorkspace({
       key: crypto.randomUUID(),
       body: JSON.stringify({
         items: cart.map(({ item, qty }) => ({ productId: item.productId, variantId: item.variantId, qty })),
-        customerName, customerPhone, paymentReference, confirmedReceived,
+        customerName, customerPhone: phone.phone, paymentReference, confirmedReceived,
       }),
     };
     try {
@@ -372,8 +387,26 @@ export default function PosWorkspace({
               <input value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={100} className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-400" placeholder="Walk-in customer" />
             </label>
             <label className="block text-xs font-medium text-stone-600">
-              Phone <span className="font-normal text-stone-400">(optional)</span>
-              <input type="tel" value={customerPhone} onChange={(event) => setCustomerPhone(event.target.value)} maxLength={40} className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-400" placeholder="Customer phone number" />
+              Customer phone <span className="text-red-600">*</span>
+              <input
+                type="tel"
+                value={customerPhone}
+                onChange={(event) => { setCustomerPhone(event.target.value); if (phoneError) setPhoneError(""); }}
+                maxLength={40}
+                required
+                aria-required="true"
+                aria-invalid={phoneError ? true : undefined}
+                aria-describedby={phoneError ? "pos-phone-error" : undefined}
+                className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-orange-400 ${
+                  phoneError ? "border-red-300" : "border-stone-200"
+                }`}
+                placeholder="08012345678"
+              />
+              {phoneError && (
+                <span id="pos-phone-error" role="alert" className="mt-1 block text-[11px] font-normal text-red-700">
+                  {phoneError}
+                </span>
+              )}
             </label>
             <label className="block text-xs font-medium text-stone-600">
               Bank transfer reference <span className="font-normal text-stone-400">(optional)</span>
@@ -391,7 +424,7 @@ export default function PosWorkspace({
             <button
               type="button"
               onClick={completeSale}
-              disabled={!cart.length || !confirmedReceived || submitting || !!pendingSale}
+              disabled={!cart.length || !confirmedReceived || !customerPhone.trim() || submitting || !!pendingSale}
               className="w-full rounded-xl bg-[#ff8200] px-4 py-3 text-sm font-bold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40"
             >
               {submitting ? "Completing sale…" : "Confirm transfer & complete sale"}

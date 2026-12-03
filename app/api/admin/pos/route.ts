@@ -4,6 +4,7 @@ import { isStaffAuthed } from "@/lib/auth";
 import { makeOrderId } from "@/lib/db";
 import { COLLECTIONS, getDb, getMongoClient } from "@/lib/mongo";
 import { recordMovement } from "@/lib/stock-movements";
+import { validateCustomerPhone } from "@/lib/customer-phone";
 import { resolveAvailableOrderItems, StockUnavailableError } from "@/lib/product-availability";
 import { notClaimedFilter, touchInc, touchOn } from "@/lib/inventory/product-touch";
 import type { Order, Product } from "@/lib/types";
@@ -66,11 +67,21 @@ export async function POST(req: NextRequest) {
   }
 
   const customerName = typeof body.customerName === "string" ? body.customerName.trim() : "";
-  const customerPhone = typeof body.customerPhone === "string" ? body.customerPhone.trim() : "";
   const paymentReference = typeof body.paymentReference === "string" ? body.paymentReference.trim() : "";
-  if (customerName.length > 100 || customerPhone.length > 40 || paymentReference.length > 120) {
+  if (customerName.length > 100 || paymentReference.length > 120) {
     return NextResponse.json({ error: "Customer details or payment reference are too long." }, { status: 400 });
   }
+
+  /*
+   * The phone number is required and validated here, not only in the form.
+   * A sale is the shop's only record of who bought the goods, so a missing or
+   * unusable number is refused before any stock moves.
+   */
+  const phoneCheck = validateCustomerPhone(body.customerPhone);
+  if (!phoneCheck.ok) {
+    return NextResponse.json({ error: phoneCheck.error }, { status: 400 });
+  }
+  const customerPhone = phoneCheck.phone;
 
   const requestKey = req.headers.get("idempotency-key")?.trim() || "";
   if (!/^[a-f0-9-]{36}$/i.test(requestKey)) {
@@ -184,13 +195,38 @@ export async function POST(req: NextRequest) {
 
       const now = new Date().toISOString();
       const subtotal = items.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
+
+      /*
+       * Reuse the name already on file for this number rather than creating a
+       * second, differently-spelled record for the same customer. The number is
+       * matched in its stored form, so 0801..., 801... and +234801... all find
+       * the same history.
+       *
+       * The orders collection is the customer record for a walk-in sale: there
+       * is no separate POS contact book, and inventing one would mean two
+       * places to keep in step. The newest previous order wins.
+       */
+      const priorOrder = await db
+        .collection<Order>(COLLECTIONS.ORDERS)
+        .findOne(
+          { "customer.phone": customerPhone },
+          { session, sort: { createdAt: -1 }, projection: { customer: 1 } }
+        )
+        .catch(() => null);
+      const previousName = priorOrder?.customer?.name?.trim() || "";
+
       const order: Order = {
         id: orderId,
         createdAt: now,
         updatedAt: now,
         channel: "pos",
         customer: {
-          name: customerName || "Walk-in customer",
+          /*
+           * A typed name always wins — staff may be correcting it. Otherwise
+           * fall back to the name on this number's last order, then to the
+           * walk-in placeholder.
+           */
+          name: customerName || previousName || "Walk-in customer",
           phone: customerPhone,
           email: "",
           address: "",

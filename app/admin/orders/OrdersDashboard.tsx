@@ -5,6 +5,7 @@ import { Banknote, CheckCircle2, Clock3, ShoppingBag, XCircle } from "lucide-rea
 import { naira } from "@/lib/format";
 import type { Order } from "@/lib/types";
 import OrdersTable, { type ChannelFilter, type StatusFilter } from "./OrdersTable";
+import AddOrderButton from "./AddOrderButton";
 
 type Period = "7" | "30" | "90" | "all" | "custom";
 type Summary = {
@@ -294,18 +295,22 @@ export default function OrdersDashboard({
   initialStatus,
   initialChannel,
   nowISO,
+  isAdmin,
+  sellable,
 }: {
   orders: Order[];
   initialStatus: StatusFilter;
   initialChannel: ChannelFilter;
   nowISO: string;
+  isAdmin: boolean;
+  sellable: { key: string; productId: string; variantId: string; label: string; price: number; stock: number }[];
 }) {
   const today = dayKey(nowISO);
   const recentStart = shiftDay(today, -29);
   const channelOrders = useMemo(
     () => orders.filter((order) =>
       initialChannel === "all" ||
-      (order.channel === "pos" ? "pos" : "website") === initialChannel
+      (order.channel || "website") === initialChannel
     ),
     [orders, initialChannel]
   );
@@ -411,6 +416,13 @@ export default function OrdersDashboard({
           <p className="mt-1 text-sm text-stone-600">
             Manage and track website orders and in-store sales.
           </p>
+          {/*
+            * Admin only. The button is hidden for every other role, and the
+            * endpoint it posts to refuses them as well.
+            */}
+          <div className="mt-3">
+            <AddOrderButton items={sellable} canCreate={isAdmin} />
+          </div>
         </div>
         <div className="flex flex-col gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-sm sm:flex-row sm:items-center">
           <label className="flex items-center gap-2">
@@ -510,6 +522,7 @@ export default function OrdersDashboard({
         initialStatus={initialStatus}
         initialChannel={initialChannel}
         today={today}
+        isAdmin={isAdmin}
       />
     </div>
   );

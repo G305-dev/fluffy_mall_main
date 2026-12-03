@@ -5,6 +5,9 @@ import StatusBadge from "@/components/StatusBadge";
 import { orderWaHref } from "@/lib/whatsapp";
 import OrderActions from "./OrderActions";
 import ReviewPanel from "./ReviewPanel";
+import ConfirmBankTransfer from "./ConfirmBankTransfer";
+import { getAdminSession } from "@/lib/auth";
+import { isAdminRole } from "@/lib/admin-staff";
 
 export default async function AdminOrderDetail({
   params,
@@ -12,7 +15,7 @@ export default async function AdminOrderDetail({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const order = await getOrder(id);
+  const [order, session] = await Promise.all([getOrder(id), getAdminSession()]);
 
   if (!order) {
     notFound();
@@ -131,6 +134,12 @@ export default async function AdminOrderDetail({
           ? ` · ref ${order.payment.reference}`
           : ""}
       </p>
+
+      {session && isAdminRole(session.role) &&
+        order.channel === "admin" &&
+        order.payment.method === "bank" &&
+        order.payment.status === "pending" &&
+        <ConfirmBankTransfer orderId={order.id} total={order.total} />}
 
       <OrderActions
         id={order.id}
