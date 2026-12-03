@@ -18,6 +18,7 @@ import Reveal from "@/components/Reveal";
 import NewCustomerWelcomePopup from "@/components/NewCustomerWelcomePopup";
 import NewsletterPopup from "@/components/NewsletterPopup";
 import { WishlistProvider } from "@/components/WishlistProvider";
+import PwaSetup from "@/components/PwaSetup";
 
 const fraunces = Fraunces({
   subsets: ["latin"],
@@ -37,6 +38,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: "#ff8200",
 };
 
 export const metadata: Metadata = {
@@ -59,6 +61,7 @@ export const metadata: Metadata = {
     shortcut: "/icon.png",
     apple: "/icon.png",
   },
+  manifest: "/manifest.webmanifest",
 
   openGraph: {
     title: "Fluffy'n'Yummy Mall",
@@ -94,6 +97,7 @@ export default function RootLayout({
       <body
         className={`${fraunces.variable} ${outfit.variable} font-sans antialiased`}
       >
+        <PwaSetup />
         <CartProvider>
           <WishlistProvider>
             <Header />

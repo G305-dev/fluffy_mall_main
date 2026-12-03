@@ -95,7 +95,7 @@ export type CartItem = {
 
 export type Fulfilment = "delivery" | "pickup";
 export type Zone = "lagos" | "outside";
-export type PayMethod = "paystack" | "bank";
+export type PayMethod = "paystack" | "bank" | "cash";
 export type PaymentStatus = "pending" | "paid" | "failed";
 
 export type OrderStatus =

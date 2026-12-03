@@ -13,6 +13,7 @@ type PosSelection = {
   productId: string;
   variantId?: string;
   qty: number;
+  expectedUnitPrice?: number;
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -34,9 +35,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Invalid sale details." }, { status: 400 });
   }
 
+  const paymentMethod = body.paymentMethod === "cash" ? "cash" : body.paymentMethod === "bank" || body.paymentMethod === undefined ? "bank" : "";
+  if (!paymentMethod) {
+    return NextResponse.json({ error: "Choose cash or bank transfer for a POS sale." }, { status: 400 });
+  }
+
   if (body.confirmedReceived !== true) {
     return NextResponse.json(
-      { error: "Confirm that the bank transfer has been received before completing the sale." },
+      { error: paymentMethod === "cash" ? "Confirm that the customer paid cash before completing the sale." : "Confirm that the bank transfer has been received before completing the sale." },
       { status: 400 }
     );
   }
@@ -53,17 +59,24 @@ export async function POST(req: NextRequest) {
     const productId = typeof rawItem.productId === "string" ? rawItem.productId.trim() : "";
     const variantId = typeof rawItem.variantId === "string" ? rawItem.variantId.trim() : "";
     const qty = Number(rawItem.qty);
+    const expectedUnitPrice = rawItem.expectedUnitPrice === undefined ? undefined : Number(rawItem.expectedUnitPrice);
     if (!productId || productId.length > 160 || !Number.isSafeInteger(qty) || qty <= 0) {
       return NextResponse.json({ error: "A sale item has an invalid product or quantity." }, { status: 400 });
+    }
+    if (expectedUnitPrice !== undefined && (!Number.isFinite(expectedUnitPrice) || expectedUnitPrice < 0)) {
+      return NextResponse.json({ error: "A sale item has an invalid expected price." }, { status: 400 });
     }
 
     const key = JSON.stringify([productId, variantId]);
     const existing = selections.get(key);
+    if (existing && existing.expectedUnitPrice !== expectedUnitPrice) {
+      return NextResponse.json({ error: "The same product has conflicting prices in this sale." }, { status: 400 });
+    }
     const totalQty = (existing?.qty ?? 0) + qty;
     if (!Number.isSafeInteger(totalQty)) {
       return NextResponse.json({ error: "A sale quantity is too large." }, { status: 400 });
     }
-    selections.set(key, { productId, variantId: variantId || undefined, qty: totalQty });
+    selections.set(key, { productId, variantId: variantId || undefined, qty: totalQty, expectedUnitPrice });
   }
 
   const customerName = typeof body.customerName === "string" ? body.customerName.trim() : "";
@@ -91,7 +104,7 @@ export async function POST(req: NextRequest) {
     JSON.stringify([a.productId, a.variantId || ""]).localeCompare(JSON.stringify([b.productId, b.variantId || ""]))
   );
   const fingerprint = createHash("sha256").update(JSON.stringify({
-    items: normalizedItems, customerName, customerPhone, paymentReference, confirmedReceived: true,
+    items: normalizedItems, customerName, customerPhone, paymentReference, paymentMethod, confirmedReceived: true,
   })).digest("hex");
 
   const client = await getMongoClient();
@@ -127,6 +140,13 @@ export async function POST(req: NextRequest) {
       });
       const requestedItems = Array.from(selections.values());
       const items = resolveAvailableOrderItems(requestedItems, products);
+      for (let index = 0; index < requestedItems.length; index += 1) {
+        const requested = requestedItems[index];
+        if (requested.expectedUnitPrice !== undefined && requested.expectedUnitPrice !== items[index].unitPrice) {
+          const label = `${items[index].name}${items[index].variantName ? ` — ${items[index].variantName}` : ""}`;
+          throw new StockUnavailableError(`The saved price for ${label} changed from ${requested.expectedUnitPrice} to ${items[index].unitPrice}. Keep this sale for Admin review before syncing.`);
+        }
+      }
 
       /*
        * Read the quantities before the sale so the audit record can state the
@@ -241,7 +261,7 @@ export async function POST(req: NextRequest) {
         total: subtotal,
         status: "completed",
         payment: {
-          method: "bank",
+          method: paymentMethod,
           status: "paid",
           amount: subtotal,
           reference: paymentReference || orderId,
