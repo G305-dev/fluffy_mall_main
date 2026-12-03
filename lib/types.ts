@@ -141,7 +141,8 @@ export type Order = {
   pickupDiscount: number;
   total: number;
   status: OrderStatus;
-  channel?: "website" | "pos";
+  /** Where the order was entered. Payment method is tracked separately. */
+  channel?: "website" | "pos" | "admin";
   payment: {
     method: PayMethod;
     status: PaymentStatus;

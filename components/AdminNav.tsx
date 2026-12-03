@@ -46,7 +46,7 @@ const INVENTORY_SECTIONS: Array<{ label: string; href?: string }> = [
   { label: "Variants" },
   { label: "Batch management" },
   { label: "Stock transfer" },
-  { label: "Stock adjustment" },
+  { label: "Stock adjustment", href: "/admin/inventory/adjustments" },
   { label: "Price adjustment" },
 { label: "Barcode management", href: "/admin/barcodes" },
 ];

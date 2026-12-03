@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "crypto";
 import { getAdminSession } from "@/lib/auth";
+import { isAdminRole } from "@/lib/admin-staff";
 import { COLLECTIONS, getDb } from "@/lib/mongo";
 import { adjustStock, StockConflictError } from "@/lib/inventory/atomic-stock";
 import { recordMovement } from "@/lib/stock-movements";
@@ -9,15 +10,28 @@ import { StockValidationError, parseLowStockThreshold } from "@/lib/stock-valida
 /*
  * Manual stock adjustment.
  *
- * Staff-only. Every adjustment is a compare-and-set against the quantity the
- * form was opened with, so two people editing the same row cannot silently
- * overwrite each other, and every change writes an audit record.
+ * Admin only. Changing a stock figure by hand is the one way to make the
+ * ledger disagree with the shelf, so it stays with the role that owns the
+ * books — no new permission is created for anyone else, and no other staff
+ * role gains access. Every adjustment is a compare-and-set against the
+ * quantity the form was opened with, so two people editing the same row cannot
+ * silently overwrite each other, and every change writes an audit record.
  */
 
 export async function POST(req: NextRequest) {
   const session = await getAdminSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+  /*
+   * Refused here, on the server, not just hidden in the screen. A signed-in
+   * member of staff without the Admin role cannot move stock by hand.
+   */
+  if (!isAdminRole(session.role)) {
+    return NextResponse.json(
+      { error: "Only an Admin can adjust stock." },
+      { status: 403 }
+    );
   }
 
   let body: Record<string, unknown>;

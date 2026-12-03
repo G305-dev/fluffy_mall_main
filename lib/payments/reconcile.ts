@@ -42,7 +42,9 @@ export type PaymentEvent = {
   _id: string;
   reference: string;
   orderId: string;
-  kind: "charge.success" | "charge.failed" | "verify";
+  kind: "charge.success" | "charge.failed" | "verify" | "manual_bank";
+  /** Staff member who confirmed a non-provider payment, when applicable. */
+  actor?: string;
   status: "processing" | "done" | "failed";
   claimToken?: string | null;
   claimExpiresAt?: Date | null;
@@ -59,7 +61,8 @@ export type ReconcileResult =
   | { outcome: "needs_review"; alreadyProcessed: boolean; orderStatus: string; note: string }
   | { outcome: "failed_payment"; alreadyProcessed: boolean; orderStatus: string; note: string }
   | { outcome: "amount_mismatch"; alreadyProcessed: boolean; orderStatus: string; note: string }
-  | { outcome: "in_progress"; alreadyProcessed: boolean; orderStatus: string; note: string };
+  | { outcome: "in_progress"; alreadyProcessed: boolean; orderStatus: string; note: string }
+  | { outcome: "reference_conflict"; alreadyProcessed: boolean; orderStatus: string; note: string };
 
 function events(db: Db) {
   return db.collection<PaymentEvent>(COLLECTIONS.PAYMENT_EVENTS);
@@ -84,10 +87,11 @@ export async function claimPaymentEvent(
     reference: string;
     orderId: string;
     kind: PaymentEvent["kind"];
+    actor?: string;
     amountMinor?: number | null;
     now?: Date;
   }
-): Promise<{ claimed: boolean; event: PaymentEvent | null }> {
+): Promise<{ claimed: boolean; event: PaymentEvent | null; conflict?: boolean }> {
   const now = options.now || new Date();
   const collection = events(db);
   const _id = `evt:${options.reference}`;
@@ -101,6 +105,7 @@ export async function claimPaymentEvent(
       reference: options.reference,
       orderId: options.orderId,
       kind: options.kind,
+      ...(options.actor ? { actor: options.actor } : {}),
       status: "processing",
       claimToken: token,
       claimExpiresAt: leaseUntil,
@@ -118,6 +123,19 @@ export async function claimPaymentEvent(
   }
 
   if (!existing) return { claimed: false, event: null };
+
+  /* A payment reference can belong to only one order. This is particularly
+   * important for manual bank confirmations, where staff enters the bank's
+   * transfer reference. Never let a reused reference settle another order. */
+  if (existing.orderId && existing.orderId !== options.orderId) {
+    return { claimed: false, event: existing, conflict: true };
+  }
+  /* A manually attested bank transfer must never be mistaken for a Paystack
+   * provider event (or vice versa), even if someone reuses the same reference
+   * on the same order. Verify and webhook remain compatible with each other. */
+  if ((existing.kind === "manual_bank") !== (options.kind === "manual_bank")) {
+    return { claimed: false, event: existing, conflict: true };
+  }
 
   // Finished already — nothing to do.
   if (existing.status === "done") {
@@ -156,6 +174,7 @@ export async function claimPaymentEvent(
     {
       $set: {
         status: "processing",
+        ...(options.actor ? { actor: options.actor } : {}),
         claimToken: token,
         claimExpiresAt: leaseUntil,
         updatedAt: now,
@@ -297,6 +316,7 @@ export async function reconcileSuccessfulPayment(
     orderId: string;
     amountMinor: number;
     kind?: PaymentEvent["kind"];
+    actor?: string;
     now?: Date;
   }
 ): Promise<ReconcileResult> {
@@ -327,7 +347,22 @@ export async function reconcileSuccessfulPayment(
     };
   }
 
-  const claim = await claimPaymentEvent(db, { reference, orderId, kind, amountMinor, now: options.now });
+  const claim = await claimPaymentEvent(db, {
+    reference,
+    orderId,
+    kind,
+    amountMinor,
+    actor: options.actor,
+    now: options.now,
+  });
+  if (claim.conflict) {
+    return {
+      outcome: "reference_conflict",
+      alreadyProcessed: true,
+      orderStatus: String(order.status || ""),
+      note: "This payment reference has already been used for a different order.",
+    };
+  }
   if (!claim.claimed || !claim.event) {
     const settled = claim.event?.status === "done";
     return {

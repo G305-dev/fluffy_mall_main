@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/auth";
+import { isAdminRole } from "@/lib/admin-staff";
 import { getOrder } from "@/lib/db";
 import { getDb } from "@/lib/mongo";
 import {
@@ -9,6 +10,7 @@ import {
   resolveLatePaymentReview,
 } from "@/lib/orders/lifecycle";
 import { canTransition } from "@/lib/orders/transitions";
+import { validateCustomerPhone } from "@/lib/customer-phone";
 import type { OrderStatus } from "@/lib/types";
 
 /*
@@ -100,6 +102,82 @@ export async function PATCH(
   /* Explicit actions ------------------------------------------------ */
 
   const action = String(body.action || "");
+
+  /*
+   * Editing an order ---------------------------------------------------
+   *
+   * Admin only, and refused here rather than only in the menu. The fields are
+   * limited to what can change without moving money or stock: the customer's
+   * contact and delivery details, plus a note. Quantities, prices and payment
+   * are deliberately not editable — a wrong quantity is a cancel or a return,
+   * both of which already have rules that put stock back exactly once.
+   */
+  if (action === "edit") {
+    if (!isAdminRole(session.role)) {
+      return NextResponse.json(
+        { error: "Only an Admin can edit an order." },
+        { status: 403 }
+      );
+    }
+
+    const patch = body.customer && typeof body.customer === "object"
+      ? (body.customer as Record<string, unknown>)
+      : {};
+
+    const name = typeof patch.name === "string" ? patch.name.trim() : "";
+    if (!name) {
+      return NextResponse.json({ error: "Customer name is required." }, { status: 400 });
+    }
+    if (name.length > 100) {
+      return NextResponse.json({ error: "Customer name is too long." }, { status: 400 });
+    }
+
+    const phoneCheck = validateCustomerPhone(patch.phone);
+    if (!phoneCheck.ok) {
+      return NextResponse.json({ error: phoneCheck.error }, { status: 400 });
+    }
+
+    const email = typeof patch.email === "string" ? patch.email.trim().slice(0, 160) : "";
+    if (email && !/^[^@\s]+@[^@\s.]+\.[^@\s]+$/.test(email)) {
+      return NextResponse.json({ error: "Customer email is not a valid address." }, { status: 400 });
+    }
+
+    /*
+     * A delivery order must still have somewhere to go after the edit. A
+     * pickup order keeps its address fields empty rather than storing a stale
+     * one from before a fulfilment change.
+     */
+    const address = typeof patch.address === "string" ? patch.address.trim().slice(0, 300) : "";
+    const state = typeof patch.state === "string" ? patch.state.trim().slice(0, 40) : "";
+    const city = typeof patch.city === "string" ? patch.city.trim().slice(0, 80) : "";
+    if (order.fulfilment === "delivery" && !address) {
+      return NextResponse.json(
+        { error: "This is a delivery order, so it needs a delivery address." },
+        { status: 400 }
+      );
+    }
+
+    const notes = typeof patch.notes === "string" ? patch.notes.trim().slice(0, 500) : "";
+
+    await db.collection("orders").updateOne(
+      { id: order.id },
+      {
+        $set: {
+          "customer.name": name,
+          "customer.phone": phoneCheck.phone,
+          "customer.email": email,
+          "customer.address": order.fulfilment === "delivery" ? address : "",
+          "customer.state": order.fulfilment === "delivery" ? state : "",
+          "customer.city": order.fulfilment === "delivery" ? city : "",
+          "customer.notes": notes,
+          updatedAt: new Date().toISOString(),
+        },
+      }
+    );
+
+    const fresh = await getOrder(order.id);
+    return NextResponse.json({ order: fresh });
+  }
 
   if (action === "cancel") {
     const result = await cancelOrder(db, order, {
