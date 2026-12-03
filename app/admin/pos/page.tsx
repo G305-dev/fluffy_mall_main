@@ -1,6 +1,7 @@
 import { getProducts } from "@/lib/db";
 import { getAdminSession } from "@/lib/auth";
 import PosWorkspace from "./PosWorkspace";
+import { toPosCatalogItems } from "@/lib/pos-catalog";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +16,7 @@ export default async function AdminPosPage() {
   const greeting = hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
   return (
     <PosWorkspace
-      products={products}
+      items={toPosCatalogItems(products)}
       staffName={staff?.name || "there"}
       greeting={greeting}
     />

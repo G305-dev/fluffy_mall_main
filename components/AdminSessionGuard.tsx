@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
+import { clearPosPrivateCache } from "@/lib/offline-pos";
 
 const AWAY_TIMEOUT = 30* 60 * 1000;
 const HEARTBEAT_INTERVAL = 60 * 1000;
@@ -20,6 +21,7 @@ export default function AdminSessionGuard() {
 
     const logout = async () => {
       if (isLoggingOut) return;
+      if (!navigator.onLine) return;
 
       isLoggingOut = true;
 
@@ -32,6 +34,7 @@ export default function AdminSessionGuard() {
       } catch {
         // Continue to the login page even if the request fails.
       } finally {
+        await clearPosPrivateCache();
         const nextPath = pathname || "/admin";
 
         window.location.replace(
