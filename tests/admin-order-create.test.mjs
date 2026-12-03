@@ -266,7 +266,7 @@ test("the endpoint is idempotent per submission", () => {
 
 test("the button itself is hidden from a non-Admin", () => {
   assert.match(ORDERS_PAGE, /isAdminRole\(session\.role\)/, "the page reads the role");
-  assert.match(ORDERS_DASHBOARD, /<AddOrderButton items=\{sellable\} canCreate=\{isAdmin\}/);
+  assert.match(ORDERS_DASHBOARD, /<AddOrderButton items=\{sellable\} canCreate=\{isAdmin(?: && isOnline)?\}/);
   assert.match(ADD_FORM, /if \(!canCreate\) return null;/, "and renders nothing at all");
 });
 

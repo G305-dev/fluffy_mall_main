@@ -12,7 +12,7 @@ import OrderActionMenu from "./OrderActionMenu";
 
 export type StatusFilter = "all" | "pending" | OrderStatus;
 export type ChannelFilter = "all" | "website" | "pos" | "admin";
-type MethodFilter = "all" | "paystack" | "bank";
+type MethodFilter = "all" | "paystack" | "bank" | "cash";
 type FulfilmentFilter = "all" | "delivery" | "pickup";
 
 const PAGE_SIZE = 10;
@@ -27,7 +27,9 @@ const orderDate = new Intl.DateTimeFormat("en-NG", {
 function paymentLabel(method: string) {
   return method === "paystack"
     ? "Paystack"
-    : method === "bank"
+    : method === "cash"
+      ? "Cash"
+      : method === "bank"
       ? "Bank transfer"
       : method;
 }
@@ -85,6 +87,7 @@ export default function OrdersTable({
   initialChannel,
   today,
   isAdmin,
+  isOnline = true,
 }: {
   orders: Order[];
   initialStatus: StatusFilter;
@@ -92,6 +95,7 @@ export default function OrdersTable({
   today: string;
   /** Presentation only — the server re-checks the role on every action. */
   isAdmin?: boolean;
+  isOnline?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>(initialStatus);
@@ -329,6 +333,7 @@ export default function OrdersTable({
           <option value="all">All payment methods</option>
           <option value="paystack">Paystack</option>
           <option value="bank">Bank transfer</option>
+          <option value="cash">Cash</option>
         </select>
 
         <label className="sr-only" htmlFor="orders-fulfilment">
@@ -393,12 +398,9 @@ export default function OrdersTable({
                 className="mt-1 h-4 w-4 shrink-0 accent-orange-600"
               />
               <div className="min-w-0 flex-1">
-                <Link
-                  href={`/admin/orders/${encodeURIComponent(order.id)}`}
-                  className="break-all font-semibold text-orange-700 hover:underline"
-                >
-                  {order.id}
-                </Link>
+                {isOnline ? (
+                  <Link href={`/admin/orders/${encodeURIComponent(order.id)}`} className="break-all font-semibold text-orange-700 hover:underline">{order.id}</Link>
+                ) : <span className="break-all font-semibold text-stone-800">{order.id}</span>}
                 {order.channel === "pos" && (
                   <span className="ml-2 rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
                     In-store
@@ -429,12 +431,7 @@ export default function OrdersTable({
               <span>{formatDate(order.createdAt)}</span>
               <span className="capitalize">{order.fulfilment}</span>
             </div>
-            <Link
-              href={`/admin/orders/${encodeURIComponent(order.id)}`}
-              className="mt-3 inline-block rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700"
-            >
-              View order
-            </Link>
+            {isOnline && <Link href={`/admin/orders/${encodeURIComponent(order.id)}`} className="mt-3 inline-block rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700">View order</Link>}
           </article>
         ))}
       </div>
@@ -476,12 +473,7 @@ export default function OrdersTable({
                   />
                 </td>
                 <td className="break-all px-3 py-3 font-semibold">
-                  <Link
-                    href={`/admin/orders/${encodeURIComponent(order.id)}`}
-                    className="text-orange-700 hover:underline"
-                  >
-                    {order.id}
-                  </Link>
+                  {isOnline ? <Link href={`/admin/orders/${encodeURIComponent(order.id)}`} className="text-orange-700 hover:underline">{order.id}</Link> : <span className="text-stone-800">{order.id}</span>}
                   {order.channel === "pos" && (
                     <span className="ml-2 rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-800">
                       In-store
@@ -529,16 +521,11 @@ export default function OrdersTable({
                     * an Admin.
                     */}
                   <div className="flex items-center gap-1.5">
-                    <Link
-                      href={`/admin/orders/${encodeURIComponent(order.id)}`}
-                      className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-50"
-                    >
-                      View
-                    </Link>
-                    <OrderActionMenu
+                    {isOnline && <Link href={`/admin/orders/${encodeURIComponent(order.id)}`} className="rounded-lg border border-stone-200 px-3 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-50">View</Link>}
+                    {isOnline && <OrderActionMenu
                       orderId={order.id}
                       flags={{ canEdit: Boolean(isAdmin) }}
-                    />
+                    />}
                   </div>
                 </td>
               </tr>
