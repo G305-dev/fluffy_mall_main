@@ -20,6 +20,7 @@
  */
 
 import { randomBytes } from "crypto";
+import { compareManualPaymentMinor, orderTotalToMinor } from "@/lib/payment-methods";
 import { COLLECTIONS } from "@/lib/mongo";
 import { takeStockOnce } from "@/lib/inventory/atomic-stock";
 import { recordMovement } from "@/lib/stock-movements";
@@ -42,7 +43,7 @@ export type PaymentEvent = {
   _id: string;
   reference: string;
   orderId: string;
-  kind: "charge.success" | "charge.failed" | "verify" | "manual_bank";
+  kind: "charge.success" | "charge.failed" | "verify" | "manual_bank" | "manual_card";
   /** Staff member who confirmed a non-provider payment, when applicable. */
   actor?: string;
   status: "processing" | "done" | "failed";
@@ -133,7 +134,7 @@ export async function claimPaymentEvent(
   /* A manually attested bank transfer must never be mistaken for a Paystack
    * provider event (or vice versa), even if someone reuses the same reference
    * on the same order. Verify and webhook remain compatible with each other. */
-  if ((existing.kind === "manual_bank") !== (options.kind === "manual_bank")) {
+  if ((existing.kind.startsWith("manual_") || options.kind.startsWith("manual_")) && existing.kind !== options.kind) {
     return { claimed: false, event: existing, conflict: true };
   }
 
@@ -337,8 +338,12 @@ export async function reconcileSuccessfulPayment(
 
   // Amount must cover the order. Overpayment is recorded; underpayment is
   // never accepted as a completed sale.
+  if (kind === "manual_bank" || kind === "manual_card") {
+    const exact = compareManualPaymentMinor(amountMinor, orderTotalToMinor(order.total));
+    if (!exact.ok) return { outcome: "amount_mismatch", alreadyProcessed: false, orderStatus: String(order.status || ""), note: exact.error };
+  }
   const comparison = amountsMatch({ paidMinor: amountMinor, orderTotal: order.total });
-  if (!comparison.match && comparison.paid < comparison.expected) {
+  if (kind !== "manual_bank" && kind !== "manual_card" && !comparison.match && comparison.paid < comparison.expected) {
     return {
       outcome: "amount_mismatch",
       alreadyProcessed: false,

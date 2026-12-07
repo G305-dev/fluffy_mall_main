@@ -1,5 +1,6 @@
 import type { PosCatalogItem } from "@/lib/pos-catalog";
 import type { Order } from "@/lib/types";
+import { validateOfflineSalePayment, sumLinesMinor, type InstorePaymentMethod } from "./payment-methods";
 
 const DB_NAME = "fluffy-pos-offline";
 const DB_VERSION = 2;
@@ -12,13 +13,14 @@ export type OfflineSaleBody = {
   customerName: string;
   customerPhone: string;
   paymentReference: string;
-  paymentMethod: "bank" | "cash";
+  paymentMethod: InstorePaymentMethod;
+  amountReceived: string;
   confirmedReceived: true;
 };
 
 export type OfflineSale = {
   key: string;
-  body: OfflineSaleBody;
+  body: OfflineSaleBody | (Omit<OfflineSaleBody, "paymentMethod" | "amountReceived"> & { paymentMethod: "bank" | "cash"; amountReceived?: undefined });
   summary: {
     items: Array<{ name: string; qty: number; unitPrice: number }>;
     customerName: string;
@@ -183,7 +185,9 @@ export async function readPendingSales(): Promise<OfflineSale[]> {
 }
 
 /** Atomically reserve from this device's cached quantities and queue the sale. */
-export async function queueOfflineSale(sale: OfflineSale): Promise<void> {
+export async function queueOfflineSale(sale: OfflineSale & { body: OfflineSaleBody }): Promise<void> {
+  const payment = validateOfflineSalePayment(sale.body);
+  if (!payment.ok) throw new Error(payment.error);
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(["catalog", "pending-sales"], "readwrite");
@@ -204,6 +208,13 @@ export async function queueOfflineSale(sale: OfflineSale): Promise<void> {
           refusal = item
             ? `Only ${item.stock} ${item.name}${item.variantName ? ` (${item.variantName})` : ""} were in the last saved stock list.`
             : "A product in this sale is missing from the saved product list.";
+          tx.abort();
+          return;
+        }
+        const current = sumLinesMinor([{ unitPrice: item.price, qty: line.qty }]);
+        const expected = sumLinesMinor([{ unitPrice: line.expectedUnitPrice, qty: line.qty }]);
+        if (!current.ok || !expected.ok || current.subtotalMinor !== expected.subtotalMinor) {
+          refusal = "Saved product price changed. Review the cart before saving.";
           tx.abort();
           return;
         }

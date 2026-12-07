@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useRouter } from "next/navigation";
 import { Minus, Package, Plus, ScanBarcode, Search, ShoppingCart, Trash2, X } from "lucide-react";
 import { naira } from "@/lib/format";
+import { sumLinesMinor, minorToNaira, minorToDecimal, nairaToMinor, compareManualPaymentMinor, validatePaymentReference, isInstorePaymentMethod, paymentMethodLabel, formatLinePrice } from "@/lib/payment-methods";
 import { validateCustomerPhone } from "@/lib/customer-phone";
 import { categoryName } from "@/lib/categories";
 import type { PosCatalogItem } from "@/lib/pos-catalog";
@@ -44,7 +45,7 @@ export default function PosWorkspace({
   const [queuedSales, setQueuedSales] = useState<OfflineSale[]>([]);
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
   const [storagePersistent, setStoragePersistent] = useState<boolean | null>(null);
-  const [paymentMethod, setPaymentMethod] = useState<"bank" | "cash">("bank");
+  const [paymentMethod, setPaymentMethod] = useState<"bank" | "card">("bank");
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -52,6 +53,7 @@ export default function PosWorkspace({
   const [customerPhone, setCustomerPhone] = useState("");
   const [phoneError, setPhoneError] = useState("");
   const [paymentReference, setPaymentReference] = useState("");
+  const [amountReceived, setAmountReceived] = useState("");
   const [confirmedReceived, setConfirmedReceived] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -89,6 +91,10 @@ export default function PosWorkspace({
       const sales = await readPendingSales();
       for (const sale of sales) {
         if (sale.status === "needs_review") continue;
+        if (!isInstorePaymentMethod(sale.body.paymentMethod) || sale.body.amountReceived === undefined) {
+          await updateOfflineSale({ ...sale, status: "needs_review", lastError: "Legacy sale: check Orders and reconcile manually. No payment method was changed." });
+          continue;
+        }
         try {
           const response = await fetch("/api/admin/pos", {
             method: "POST",
@@ -103,7 +109,7 @@ export default function PosWorkspace({
           }
           const message = data && typeof data === "object" && "error" in data && typeof data.error === "string"
             ? data.error : "The server could not confirm this offline sale.";
-          if (response.status === 409) {
+          if (response.status === 409 || response.status === 400) {
             await updateOfflineSale({ ...sale, status: "needs_review", attempts: sale.attempts + 1, lastError: message });
             continue;
           }
@@ -217,11 +223,15 @@ export default function PosWorkspace({
     (category === "all" || item.category === category) &&
     (!term || [item.name, item.variantName, item.barcode].some((value) => value?.toLocaleLowerCase().includes(term)))
   ).slice(0, 24), [items, term, category]);
-  const subtotal = cart.reduce((sum, line) => sum + line.item.price * line.qty, 0);
+  const priced = sumLinesMinor(cart.map(({ item, qty }) => ({ unitPrice: item.price, qty })));
+  const subtotal = priced.ok ? minorToNaira(priced.subtotalMinor) : 0;
+  const amountCheck = compareManualPaymentMinor(nairaToMinor(amountReceived), priced.ok ? priced.subtotalMinor : null);
+  const referenceCheck = validatePaymentReference(paymentReference);
   const availableCount = items.filter((item) => Number.isSafeInteger(item.stock) && item.stock > 0).length;
   const hasNeedsReview = queuedSales.some((sale) => sale.status === "needs_review");
 
   function addToCart(item: PosCatalogItem) {
+    setConfirmedReceived(false);
     setError("");
     setReceipt(null);
     setCart((current) => {
@@ -244,6 +254,7 @@ export default function PosWorkspace({
   }
 
   function changeQuantity(key: string, amount: number) {
+    setConfirmedReceived(false);
     setCart((current) => current.flatMap((line) => {
       if (line.item.key !== key) return [line];
       const qty = line.qty + amount;
@@ -253,7 +264,7 @@ export default function PosWorkspace({
 
   function resetSaleForm() {
     setCart([]); setCustomerName(""); setCustomerPhone(""); setPhoneError(""); setPaymentReference("");
-    setConfirmedReceived(false); setQuery(""); setCategory("all"); setPaymentMethod("bank");
+    setAmountReceived(""); setConfirmedReceived(false); setQuery(""); setCategory("all"); setPaymentMethod("bank");
   }
 
   async function submitPending(pending: OnlinePendingSale) {
@@ -289,22 +300,24 @@ export default function PosWorkspace({
     if (!phone.ok) { setPhoneError(phone.error); setError(""); return; }
     setPhoneError("");
     if (!confirmedReceived) {
-      setError(paymentMethod === "cash" ? "Confirm that the customer paid cash before completing this sale." : "Confirm that the bank transfer has been received before completing this sale.");
+      setError(paymentMethod === "card" ? "Confirm that the terminal approved the full payment." : "Confirm that the transfer has arrived in the business account.");
       return;
     }
-    if (!isOnline && paymentMethod !== "cash") {
-      setError("Bank transfers require an online connection so staff can verify receipt. Choose cash for an offline sale.");
-      return;
-    }
+    if (!priced.ok) { setError(priced.error); return; }
+    if (!amountCheck.ok) { setError(amountCheck.error); return; }
+    if (!referenceCheck.ok) { setError(referenceCheck.error); return; }
     const body: OfflineSaleBody = {
       items: cart.map(({ item, qty }) => ({ productId: item.productId, variantId: item.variantId, qty, expectedUnitPrice: item.price })),
-      customerName, customerPhone: phone.phone, paymentReference: paymentMethod === "bank" ? paymentReference : "",
+      customerName, customerPhone: phone.phone, paymentReference: referenceCheck.reference,
+      amountReceived: minorToDecimal(amountCheck.paidMinor),
       paymentMethod, confirmedReceived: true,
     };
-    if (!isOnline) {
+    if (!navigator.onLine) {
+      setSubmitting(true);
+      const key = crypto.randomUUID();
       try {
         await queueOfflineSale({
-          key: crypto.randomUUID(),
+          key,
           body,
           summary: {
             items: cart.map(({ item, qty }) => ({ name: item.variantName ? `${item.name} — ${item.variantName}` : item.name, qty, unitPrice: item.price })),
@@ -316,16 +329,20 @@ export default function PosWorkspace({
           createdAt: new Date().toISOString(),
           attempts: 0,
         });
-        const [snapshot] = await Promise.all([readPosCatalog(), loadQueue()]);
-        if (snapshot) { setItems(snapshot.items); setLastCatalogSync(snapshot.syncedAt); }
-        setReceipt(null);
+        setReceipt({ id: `OFFLINE-${key.slice(0, 8)}`, total: subtotal });
         setError("");
         resetSaleForm();
+        try {
+          const [snapshot] = await Promise.all([readPosCatalog(), loadQueue()]);
+          if (snapshot) { setItems(snapshot.items); setLastCatalogSync(snapshot.syncedAt); }
+        } catch {
+          setError("Sale saved. Could not refresh the local list; reload POS before another sale.");
+        }
         return;
       } catch (queueError) {
         setError(queueError instanceof Error ? queueError.message : "Could not safely save this offline sale. No sale was recorded.");
         return;
-      }
+      } finally { setSubmitting(false); }
     }
     try {
       const saved = sessionStorage.getItem(PENDING_SALE_KEY);
@@ -371,7 +388,7 @@ export default function PosWorkspace({
       <section aria-live="polite" className={`rounded-xl border p-3 text-xs ${isOnline ? "border-stone-200 bg-white text-stone-600" : "border-orange-300 bg-orange-50 text-orange-900"}`}>
         <p className="font-semibold">{isOnline ? "Product list and sales sync" : "Offline sales are saved on this cashier desktop"}</p>
         <p className="mt-1">{lastCatalogSync ? `Product list last refreshed ${new Date(lastCatalogSync).toLocaleString("en-NG")}.` : "No saved product list yet. Open POS online before using it offline."} {storagePersistent === false ? "The browser may clear local data; reconnect and sync before closing the browser." : ""}</p>
-        {!isOnline && <p className="mt-1">Only cash sales can be recorded offline. They remain pending until this desktop reconnects; server stock is checked before an order is confirmed.</p>}
+        {!isOnline && <p className="mt-1">Record bank transfers or approved card payments only after checking the actual payment independently. Saved sales remain pending sync until this desktop reconnects; server stock and prices are checked then.</p>}
         {isOnline && queuedSales.length > 0 && <button type="button" onClick={() => void syncOfflineQueue()} disabled={isSyncing} className="mt-2 rounded-lg border border-stone-300 px-3 py-1.5 font-semibold disabled:opacity-50">Sync {queuedSales.length} saved {queuedSales.length === 1 ? "sale" : "sales"}</button>}
       </section>
 
@@ -382,7 +399,7 @@ export default function PosWorkspace({
           {queuedSales.map((sale) => (
             <div key={sale.key} className="rounded-lg border border-amber-200 bg-white/70 p-3 text-xs">
               <p className="font-semibold">{new Date(sale.createdAt).toLocaleString("en-NG")} · {sale.status === "needs_review" ? "Needs Admin review" : "Waiting to sync"}</p>
-              <p className="mt-1">{sale.summary.customerName} · {sale.summary.customerPhone} · {naira(sale.summary.total)}</p>
+              <p className="mt-1">{sale.summary.customerName} · {sale.summary.customerPhone} · {paymentMethodLabel(sale.body.paymentMethod)} · {naira(sale.summary.total)}</p>
               <ul className="mt-1 list-inside list-disc">{sale.summary.items.map((item, index) => <li key={`${sale.key}-${index}`}>{item.name} × {item.qty} at {naira(item.unitPrice)}</li>)}</ul>
               {sale.lastError && <p className="mt-1">{sale.lastError}</p>}
               {sale.status === "needs_review" && isOnline && <button type="button" onClick={async () => { await updateOfflineSale({ ...sale, status: "pending", lastError: undefined }); await loadQueue(); void syncOfflineQueue(); }} className="mt-2 rounded-md border border-amber-400 px-2 py-1 font-semibold">Retry after stock review</button>}
@@ -427,7 +444,7 @@ export default function PosWorkspace({
                     <Image src={item.image} alt="" width={120} height={100} className="h-24 w-full rounded-md bg-stone-100 object-contain" />
                     <span className="mt-2 block truncate text-[11px] font-medium text-cocoa-800">{item.name}</span>
                     {item.variantName && <span className="block truncate text-[10px] text-stone-500">{item.variantName}</span>}
-                    <span className="mt-1 block text-xs font-semibold text-cocoa-800">{naira(item.price)}</span>
+                    <span className="mt-1 block text-xs font-semibold text-cocoa-800">{formatLinePrice(item.price)}</span>
                     <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[9px] font-semibold ${item.stock <= 3 ? "bg-orange-50 text-orange-700" : "bg-emerald-50 text-emerald-700"}`}>{item.stock <= 3 ? `Low stock · ${item.stock}` : `In stock · ${item.stock}`}</span>
                   </button>;
                 })}
@@ -439,16 +456,19 @@ export default function PosWorkspace({
 
         <section className="min-w-0 rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
           <div className="flex items-center gap-2"><ShoppingCart size={18} className="text-orange-600" aria-hidden="true" /><h2 className="font-display text-lg text-cocoa-800">Current sale</h2><span className="ml-auto rounded-full bg-stone-100 px-2.5 py-1 text-xs text-stone-600">{cart.reduce((sum, line) => sum + line.qty, 0)} units</span></div>
-          {cart.length === 0 ? <p className="mt-4 rounded-xl bg-stone-50 p-4 text-sm text-stone-500">Add products to begin a sale.</p> : <div className="mt-3 divide-y divide-stone-100">{cart.map(({ item, qty }) => <div key={item.key} className="flex items-center gap-2 py-3"><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-cocoa-800">{item.name}</p>{item.variantName && <p className="truncate text-xs text-stone-500">{item.variantName}</p>}<p className="mt-1 text-xs text-stone-500">{naira(item.price)} each</p></div><div className="flex items-center gap-1"><button type="button" onClick={() => changeQuantity(item.key, -1)} aria-label={`Decrease ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50"><Minus size={14} aria-hidden="true" /></button><span className="w-7 text-center text-sm font-semibold">{qty}</span><button type="button" onClick={() => changeQuantity(item.key, 1)} disabled={qty >= item.stock} aria-label={`Increase ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50 disabled:opacity-40"><Plus size={14} aria-hidden="true" /></button><button type="button" onClick={() => changeQuantity(item.key, -qty)} aria-label={`Remove ${item.name}`} className="ml-1 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-700"><Trash2 size={15} aria-hidden="true" /></button></div><p className="w-20 text-right text-sm font-semibold text-cocoa-800">{naira(item.price * qty)}</p></div>)}</div>}
+          {cart.length === 0 ? <p className="mt-4 rounded-xl bg-stone-50 p-4 text-sm text-stone-500">Add products to begin a sale.</p> : <div className="mt-3 divide-y divide-stone-100">{cart.map(({ item, qty }) => <div key={item.key} className="flex items-center gap-2 py-3"><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-cocoa-800">{item.name}</p>{item.variantName && <p className="truncate text-xs text-stone-500">{item.variantName}</p>}<p className="mt-1 text-xs text-stone-500">{formatLinePrice(item.price)} each</p></div><div className="flex items-center gap-1"><button type="button" onClick={() => changeQuantity(item.key, -1)} aria-label={`Decrease ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50"><Minus size={14} aria-hidden="true" /></button><span className="w-7 text-center text-sm font-semibold">{qty}</span><button type="button" onClick={() => changeQuantity(item.key, 1)} disabled={qty >= item.stock} aria-label={`Increase ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50 disabled:opacity-40"><Plus size={14} aria-hidden="true" /></button><button type="button" onClick={() => changeQuantity(item.key, -qty)} aria-label={`Remove ${item.name}`} className="ml-1 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-700"><Trash2 size={15} aria-hidden="true" /></button></div><p className="w-20 text-right text-sm font-semibold text-cocoa-800">{formatLinePrice(item.price, qty)}</p></div>)}</div>}
           <div className="mt-3 space-y-3 border-t border-stone-200 pt-4">
             <label className="block text-xs font-medium text-stone-600">Customer name <span className="font-normal text-stone-400">(optional)</span><input value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={100} className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-400" placeholder="Walk-in customer" /></label>
             <label className="block text-xs font-medium text-stone-600">Customer phone <span className="text-red-600">*</span><input type="tel" value={customerPhone} onChange={(event) => { setCustomerPhone(event.target.value); if (phoneError) setPhoneError(""); }} maxLength={40} required aria-required="true" aria-invalid={phoneError ? true : undefined} aria-describedby={phoneError ? "pos-phone-error" : undefined} className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:border-orange-400 ${phoneError ? "border-red-300" : "border-stone-200"}`} placeholder="08012345678" />{phoneError && <span id="pos-phone-error" role="alert" className="mt-1 block text-[11px] font-normal text-red-700">{phoneError}</span>}</label>
-            <fieldset><legend className="text-xs font-medium text-stone-600">Payment method</legend><div className="mt-1.5 grid grid-cols-2 gap-2"><button type="button" onClick={() => { setPaymentMethod("cash"); setConfirmedReceived(false); }} className={`rounded-lg border px-3 py-2 text-sm font-semibold ${paymentMethod === "cash" ? "border-orange-500 bg-orange-50 text-orange-800" : "border-stone-200 text-stone-600"}`}>Cash</button><button type="button" onClick={() => { setPaymentMethod("bank"); setConfirmedReceived(false); }} disabled={!isOnline} className={`rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-40 ${paymentMethod === "bank" ? "border-orange-500 bg-orange-50 text-orange-800" : "border-stone-200 text-stone-600"}`}>Bank transfer</button></div></fieldset>
-            {paymentMethod === "bank" && <label className="block text-xs font-medium text-stone-600">Bank transfer reference <span className="font-normal text-stone-400">(optional)</span><input value={paymentReference} onChange={(event) => setPaymentReference(event.target.value)} maxLength={120} className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-400" placeholder="Transfer reference" /></label>}
-            <div className="flex items-center justify-between border-t border-stone-100 pt-3"><span className="font-semibold text-cocoa-800">Total</span><span className="text-xl font-bold text-cocoa-800">{naira(subtotal)}</span></div>
-            <label className="flex items-start gap-2 text-xs leading-relaxed text-stone-600"><input type="checkbox" checked={confirmedReceived} onChange={(event) => setConfirmedReceived(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-orange-600" /><span>{paymentMethod === "cash" ? "I confirm the customer paid cash." : "I confirm the bank transfer has been received."}</span></label>
+            <fieldset><legend className="text-xs font-medium text-stone-600">Payment method</legend><div className="mt-1.5 grid grid-cols-2 gap-2">{(["bank", "card"] as const).map(method => <button key={method} type="button" onClick={() => { setPaymentMethod(method); setConfirmedReceived(false); setPaymentReference(""); setAmountReceived(""); }} className={`rounded-lg border px-3 py-2 text-sm font-semibold ${paymentMethod === method ? "border-orange-500 bg-orange-50 text-orange-800" : "border-stone-200 text-stone-600"}`}>{paymentMethodLabel(method)}</button>)}</div></fieldset>
+            <label className="block text-xs font-medium text-stone-600">{paymentMethod === "bank" ? "Bank transfer reference" : "Card terminal transaction reference"}<input value={paymentReference} onChange={(event) => { setPaymentReference(event.target.value); setConfirmedReceived(false); }} maxLength={120} required className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" /></label>
+            <label className="block text-xs font-medium text-stone-600">Amount received (₦)<input value={amountReceived} onChange={(event) => { setAmountReceived(event.target.value); setConfirmedReceived(false); }} inputMode="decimal" required className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" placeholder="0.00" /></label>
+            {amountReceived && !amountCheck.ok && <p className="text-xs text-red-700">{amountCheck.error}</p>}
+            <p className="text-xs text-stone-500">Manual confirmation only. This inventory does not verify payments with a bank or terminal.</p>
+            <div className="flex items-center justify-between border-t border-stone-100 pt-3"><span className="font-semibold text-cocoa-800">Total</span><span className="text-xl font-bold text-cocoa-800">{priced.ok ? naira(subtotal) : "Invalid price"}</span></div>
+            <label className="flex items-start gap-2 text-xs leading-relaxed text-stone-600"><input type="checkbox" checked={confirmedReceived} onChange={(event) => setConfirmedReceived(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-orange-600" /><span>{paymentMethod === "card" ? "I checked the terminal and confirm the exact amount was approved." : "I checked the business bank account and confirm the exact amount arrived."}</span></label>
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            <button type="button" onClick={() => void completeSale()} disabled={!cart.length || !confirmedReceived || !customerPhone.trim() || submitting || !!pendingSale} className="w-full rounded-xl bg-[#ff8200] px-4 py-3 text-sm font-bold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40">{submitting ? "Completing sale…" : !isOnline ? "Save offline cash sale" : `Confirm ${paymentMethod === "cash" ? "cash" : "transfer"} & complete sale`}</button>
+            <button type="button" onClick={() => void completeSale()} disabled={!priced.ok || !cart.length || !confirmedReceived || !amountCheck.ok || !referenceCheck.ok || !customerPhone.trim() || submitting || !!pendingSale} className="w-full rounded-xl bg-[#ff8200] px-4 py-3 text-sm font-bold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40">{submitting ? "Completing sale…" : !isOnline ? "Save offline sale" : "Confirm payment & complete sale"}</button>
             <p className="text-center text-[11px] leading-relaxed text-stone-400">{isOnline ? "Stock is updated by the server when the sale completes." : "This desktop saves the sale locally. Server stock changes after the sale syncs online."}</p>
           </div>
         </section>

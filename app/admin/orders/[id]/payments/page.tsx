@@ -5,6 +5,7 @@ import { getOrder } from "@/lib/db";
 import { COLLECTIONS, getDb } from "@/lib/mongo";
 import type { PaymentEvent } from "@/lib/payments/reconcile";
 import { naira } from "@/lib/format";
+import { displayPaymentReference, effectivePaymentMethod, paymentMethodLabel } from "@/lib/payment-methods";
 import StatusBadge from "@/components/StatusBadge";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +24,9 @@ const KIND_LABEL: Record<string, string> = {
   "charge.success": "Charge succeeded",
   "charge.failed": "Charge failed",
   verify: "Verified with Paystack",
+  manual_bank: "Bank transfer confirmed by staff",
+  manual_card: "Card payment confirmed by staff",
+  staff_confirmed: "Confirmed by an Admin",
 };
 
 const OUTCOME_LABEL: Record<string, string> = {
@@ -108,7 +112,8 @@ export default async function OrderPaymentsPage({
           <div>
             <dt className="text-xs text-stone-500">Method</dt>
             <dd className="mt-0.5 text-cocoa-800">
-              {payment.method === "paystack" ? "Paystack" : "Bank transfer"}
+              {/* Card and bank must not both read as "Bank transfer". */}
+              {paymentMethodLabel(effectivePaymentMethod(order))}
             </dd>
           </div>
           <div>
@@ -121,7 +126,7 @@ export default async function OrderPaymentsPage({
           </div>
           <div>
             <dt className="text-xs text-stone-500">Reference</dt>
-            <dd className="mt-0.5 break-all font-mono text-xs text-stone-600">{payment.reference || "—"}</dd>
+            <dd className="mt-0.5 break-all font-mono text-xs text-stone-600">{displayPaymentReference(order) || "—"}</dd>
           </div>
           <div>
             <dt className="text-xs text-stone-500">Paid at</dt>
@@ -135,6 +140,21 @@ export default async function OrderPaymentsPage({
             <div className="sm:col-span-2">
               <dt className="text-xs text-stone-500">Refund reference</dt>
               <dd className="mt-0.5 break-all font-mono text-xs text-stone-600">{payment.refundReference}</dd>
+            </div>
+          )}
+          {payment.confirmation && (
+            <div className="sm:col-span-2">
+              <dt className="text-xs text-stone-500">Confirmed by hand</dt>
+              <dd className="mt-0.5 text-stone-800">
+                {naira(payment.confirmation.amountReceived)} received as{" "}
+                {/* Old orders can still say "cash"; the label marks it as historical. */}
+                {paymentMethodLabel(payment.confirmation.method).toLowerCase()} ·{" "}
+                {when(payment.confirmation.at)}
+                <span className="block text-xs text-stone-500">
+                  Recorded by {payment.confirmation.by || "unknown"}
+                  {payment.confirmation.note ? ` · ${payment.confirmation.note}` : ""}
+                </span>
+              </dd>
             </div>
           )}
           {payment.needsReview && (

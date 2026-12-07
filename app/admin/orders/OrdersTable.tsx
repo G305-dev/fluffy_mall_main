@@ -8,11 +8,12 @@ import { naira } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/status";
 import type { Order, OrderStatus } from "@/lib/types";
 import StatusBadge from "@/components/StatusBadge";
+import { effectivePaymentMethod, displayPaymentReference, paymentMethodLabel } from "@/lib/payment-methods";
 import OrderActionMenu from "./OrderActionMenu";
 
 export type StatusFilter = "all" | "pending" | OrderStatus;
 export type ChannelFilter = "all" | "website" | "pos" | "admin";
-type MethodFilter = "all" | "paystack" | "bank" | "cash";
+type MethodFilter = "all" | "paystack" | "bank" | "card" | "cash";
 type FulfilmentFilter = "all" | "delivery" | "pickup";
 
 const PAGE_SIZE = 10;
@@ -24,15 +25,7 @@ const orderDate = new Intl.DateTimeFormat("en-NG", {
   timeStyle: "short",
 });
 
-function paymentLabel(method: string) {
-  return method === "paystack"
-    ? "Paystack"
-    : method === "cash"
-      ? "Cash"
-      : method === "bank"
-      ? "Bank transfer"
-      : method;
-}
+const paymentLabel = paymentMethodLabel;
 
 function orderSourceLabel(channel: Order["channel"]) {
   return channel === "pos" ? "Store sale" : channel === "admin" ? "Admin entered" : "Website";
@@ -125,7 +118,7 @@ export default function OrdersTable({
       if (channel !== "all" && source !== channel) {
         return false;
       }
-      if (method !== "all" && order.payment.method !== method) return false;
+      if (method !== "all" && effectivePaymentMethod(order) !== method) return false;
       if (fulfilment !== "all" && order.fulfilment !== fulfilment) return false;
 
       const text = [
@@ -134,7 +127,7 @@ export default function OrdersTable({
         order.customer.email,
         order.customer.phone,
         order.customer.state,
-        order.payment.reference || "",
+        displayPaymentReference(order),
         ...order.items.map((item) => item.name),
       ]
         .join(" ")
@@ -226,7 +219,7 @@ export default function OrdersTable({
         .join(" | "),
       order.total,
       orderSourceLabel(order.channel),
-      paymentLabel(order.payment.method),
+      paymentLabel(effectivePaymentMethod(order)),
       order.payment.status,
       STATUS_LABEL[order.status],
       order.fulfilment,
@@ -333,7 +326,8 @@ export default function OrdersTable({
           <option value="all">All payment methods</option>
           <option value="paystack">Paystack</option>
           <option value="bank">Bank transfer</option>
-          <option value="cash">Cash</option>
+          <option value="card">Card / POS</option>
+          <option value="cash">Cash (historical)</option>
         </select>
 
         <label className="sr-only" htmlFor="orders-fulfilment">
@@ -427,7 +421,7 @@ export default function OrdersTable({
                   {naira(order.total)}
                 </strong>
               </span>
-              <span>{paymentLabel(order.payment.method)}</span>
+              <span>{paymentLabel(effectivePaymentMethod(order))}</span>
               <span>{formatDate(order.createdAt)}</span>
               <span className="capitalize">{order.fulfilment}</span>
             </div>
@@ -506,7 +500,7 @@ export default function OrdersTable({
                   {naira(order.total)}
                 </td>
                 <td className="whitespace-nowrap px-3 py-3 text-stone-600">
-                  {paymentLabel(order.payment.method)}
+                  {paymentLabel(effectivePaymentMethod(order))}
                 </td>
                 <td className="whitespace-nowrap px-3 py-3">
                   <StatusBadge status={order.status} />

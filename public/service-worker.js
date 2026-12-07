@@ -1,5 +1,5 @@
-const STATIC_CACHE = "fluffy-static-v2";
-const POS_CACHE = "fluffy-pos-shell-v1";
+const STATIC_CACHE = "fluffy-static-v3";
+const POS_CACHE = "fluffy-pos-shell-v2";
 const POS_PATH = "/admin/pos";
 const ORDERS_PATH = "/admin/orders";
 const ORDERS_OFFLINE_PAGE = "/offline-orders.html";

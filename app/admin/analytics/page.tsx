@@ -2,6 +2,7 @@ import { getOrders, getProducts } from "@/lib/db";
 import { naira } from "@/lib/format";
 import { categoryName } from "@/lib/categories";
 import { Order } from "@/lib/types";
+import { effectivePaymentMethod, paymentMethodLabel } from "@/lib/payment-methods";
 
 export const dynamic = "force-dynamic";
 
@@ -83,7 +84,11 @@ export default async function AdminAnalyticsPage() {
   /* Payment methods (paid only) */
   const methodTotals = new Map<string, { count: number; revenue: number }>();
   for (const o of paidOrders) {
-    const key = o.payment.method === "paystack" ? "Paystack" : "Bank transfer";
+    /*
+     * Group by the real method. Folding everything that is not Paystack into
+     * "Bank transfer" made card sales vanish from the breakdown entirely.
+     */
+    const key = paymentMethodLabel(effectivePaymentMethod(o));
     const cur = methodTotals.get(key) || { count: 0, revenue: 0 };
     cur.count += 1;
     cur.revenue += o.total;

@@ -4,6 +4,7 @@ import {
   AlertTriangle, BarChart3, Boxes, CalendarDays, ChevronDown, LayoutDashboard,
   Package, RefreshCw, ShoppingBag, SlidersHorizontal, TrendingUp, Users,
 } from "lucide-react";
+import { effectivePaymentMethod } from "@/lib/payment-methods";
 import { getOrders, getProducts } from "@/lib/db";
 import { getDb, COLLECTIONS } from "@/lib/mongo";
 import { getProductCosts } from "@/lib/product-costs";
@@ -373,10 +374,12 @@ export default async function ReportsPage({ searchParams }: {
   const requestedStatus = first(query.status);
   const status = Object.prototype.hasOwnProperty.call(STATUS_LABEL, requestedStatus) ? requestedStatus as OrderStatus : "";
   const requestedMethod = first(query.method);
-  const method = requestedMethod === "paystack" || requestedMethod === "bank" || requestedMethod === "cash" ? requestedMethod : "";
+  const method = (["paystack", "bank", "card", "cash"] as const).includes(requestedMethod as never)
+    ? requestedMethod
+    : "";
   const q = first(query.q).trim().slice(0, 100).toLowerCase();
   const customOrders = selectedOrders.filter((order) =>
-    (!status || order.status === status) && (!method || order.payment.method === method) &&
+    (!status || order.status === status) && (!method || effectivePaymentMethod(order) === method) &&
     (!category || order.items.some((item) => byId.get(item.productId)?.category === category)) &&
     (!productId || order.items.some((item) => item.productId === productId)) &&
     (!q || [order.id, order.customer.name, ...order.items.map((item) => item.name)].join(" ").toLowerCase().includes(q))
@@ -515,7 +518,7 @@ export default async function ReportsPage({ searchParams }: {
           <label className="text-xs text-stone-600">Category<select name="category" defaultValue={category} className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All categories</option>{categories.map((item) => <option key={item.slug} value={item.slug}>{item.name}</option>)}</select></label>
           <label className="text-xs text-stone-600">Product<select name="product" defaultValue={productId} className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All products</option>{products.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label className="text-xs text-stone-600">Order status<select name="status" defaultValue={status} className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All statuses</option>{Object.entries(STATUS_LABEL).map(([code, label]) => <option key={code} value={code}>{label}</option>)}</select></label>
-          <label className="text-xs text-stone-600">Payment method<select name="method" defaultValue={method} className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All methods</option><option value="paystack">Paystack</option><option value="bank">Bank transfer</option><option value="cash">Cash</option></select></label>
+          <label className="text-xs text-stone-600">Payment method<select name="method" defaultValue={method} className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm"><option value="">All methods</option><option value="paystack">Paystack</option><option value="bank">Bank transfer</option><option value="card">Card / POS</option><option value="cash">Cash (historical)</option></select></label>
           <label className="text-xs text-stone-600">Search<input name="q" type="search" defaultValue={q} placeholder="Order, customer or product" className="mt-1 block w-full rounded-lg border border-stone-200 px-3 py-2 text-sm" /></label>
           <button type="submit" className="self-end rounded-lg bg-[#ff8200] px-4 py-2 text-sm font-semibold text-white">Apply filters</button>
         </form>
