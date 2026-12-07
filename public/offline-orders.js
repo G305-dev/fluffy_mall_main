@@ -3,6 +3,7 @@
   const DB_VERSION = 2;
   window.addEventListener("online", () => window.location.reload(), { once: true });
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+  const paymentLabel = method => ({ bank: "Bank transfer", card: "Card / POS", paystack: "Paystack", cash: "Cash (historical)" })[method] || "Not recorded";
   const money = (value) => `₦${Number(value || 0).toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const date = (value) => {
     const parsed = new Date(value);
@@ -57,7 +58,7 @@
       root.innerHTML = `<table><thead><tr><th>Order</th><th>Date</th><th>Customer</th><th>Items</th><th>Total</th><th>Payment</th><th>Status</th></tr></thead><tbody>${filtered.map((order) => {
         const items = (order.items || []).map((item) => `${item.qty} × ${item.name}${item.variantName ? ` (${item.variantName})` : ""}`).join(", ") || "No items";
         const channelLabel = order.channel === "pos" ? "POS" : order.channel === "admin" ? "Admin entered" : "Website";
-        return `<tr><td><strong>${esc(order.id)}</strong><br><span class="tag">${esc(channelLabel)}</span></td><td>${esc(date(order.createdAt))}</td><td>${esc(order.customer?.name)}</td><td>${esc(items)}</td><td>${esc(money(order.total))}</td><td>${esc(order.payment?.method)} · ${esc(order.payment?.status)}</td><td>${esc(String(order.status || "").replaceAll("_", " "))}</td></tr>`;
+        return `<tr><td><strong>${esc(order.id)}</strong><br><span class="tag">${esc(channelLabel)}</span></td><td>${esc(date(order.createdAt))}</td><td>${esc(order.customer?.name)}</td><td>${esc(items)}</td><td>${esc(money(order.total))}</td><td>${esc(paymentLabel(order.payment?.method))} · ${esc(order.payment?.status)}</td><td>${esc(String(order.status || "").replaceAll("_", " "))}</td></tr>`;
       }).join("")}</tbody></table>`;
     };
     input.addEventListener("input", draw);
@@ -67,7 +68,7 @@
   function renderPending(sales) {
     const root = document.getElementById("pending-sales");
     if (!sales.length) { root.innerHTML = '<p class="empty">No POS sales are waiting to sync.</p>'; return; }
-    root.innerHTML = sales.map((sale) => `<article><strong>${esc(sale.summary?.customerName || "Walk-in customer")}</strong> · ${esc(date(sale.createdAt))}<br>${esc((sale.summary?.items || []).map((item) => `${item.qty} × ${item.name}`).join(", "))}<br>${esc(money(sale.summary?.total))} · <span class="tag pending">${esc(sale.status === "needs_review" ? "Needs review after sync" : "Pending sync")}</span>${sale.lastError ? `<br><span class="muted">${esc(sale.lastError)}</span>` : ""}</article>`).join("");
+    root.innerHTML = sales.map((sale) => `<article><strong>${esc(sale.summary?.customerName || "Walk-in customer")}</strong> · ${esc(date(sale.createdAt))}<br>${esc((sale.summary?.items || []).map((item) => `${item.qty} × ${item.name}`).join(", "))}<br>${esc(money(sale.summary?.total))} · ${esc(paymentLabel(sale.body?.paymentMethod))} · <span class="tag pending">${esc(sale.status === "needs_review" ? "Needs review after sync" : "Pending sync")}</span>${sale.lastError ? `<br><span class="muted">${esc(sale.lastError)}</span>` : ""}</article>`).join("");
   }
   openDb().then(async (db) => {
     try {

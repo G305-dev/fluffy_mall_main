@@ -3,10 +3,11 @@ import { getAdminSession } from "@/lib/auth";
 import { isAdminRole } from "@/lib/admin-staff";
 import { getProducts, getSettings } from "@/lib/db";
 import { quoteDelivery, zoneFromState } from "@/lib/delivery";
-import { getDb } from "@/lib/mongo";
+import { COLLECTIONS, getDb } from "@/lib/mongo";
 import { placeOrder } from "@/lib/orders/checkout";
 import { resolveAvailableOrderItems, StockUnavailableError } from "@/lib/product-availability";
 import { validateCustomerPhone } from "@/lib/customer-phone";
+import { minorToNaira, sumLinesMinor } from "@/lib/payment-methods";
 import type { Fulfilment, Order, OrderItem, PayMethod, Zone } from "@/lib/types";
 
 /*
@@ -29,7 +30,18 @@ import type { Fulfilment, Order, OrderItem, PayMethod, Zone } from "@/lib/types"
  */
 
 const ALLOWED_FULFILMENT: Fulfilment[] = ["delivery", "pickup"];
-const ALLOWED_METHODS: PayMethod[] = ["bank", "paystack"];
+/*
+ * Card / POS is accepted here as well as bank and Paystack.
+ *
+ * The form offers all three, so the route must accept all three. It used to
+ * only allow bank and Paystack, which meant a perfectly ordinary walk-in sale
+ * paid on the terminal could not be entered: the operator got "Choose a payment
+ * method" back while looking at a method they had already chosen.
+ *
+ * `cash` is absent on purpose and stays absent — the store is cashless, and
+ * this route is a place where a method is chosen by hand.
+ */
+const ALLOWED_METHODS: PayMethod[] = ["bank", "card", "paystack"];
 const ALLOWED_STATES = ["Lagos", "Outside Lagos"] as const;
 
 type Input = Record<string, unknown>;
@@ -179,7 +191,22 @@ export async function POST(req: NextRequest) {
     throw error;
   }
 
-  const subtotal = resolved.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
+  /*
+   * Priced in integer kobo, then converted once.
+   *
+   * Multiplying naira prices by quantities and adding the results lets the
+   * fractions drift: 7 × ₦10.68 + 3 × ₦0.08 comes out as 74.99999999999999
+   * rather than 75. That is invisible until something rounds it — a 10% pickup
+   * discount on that order is ₦8, but the drifted figure rounds down to ₦7.
+   * Counting in the smallest unit makes the total exact by construction.
+   */
+  const priced = sumLinesMinor(
+    resolved.map((item) => ({ unitPrice: item.unitPrice, qty: item.qty }))
+  );
+  if (!priced.ok) {
+    return NextResponse.json({ error: priced.error }, { status: 400 });
+  }
+  const subtotal = minorToNaira(priced.subtotalMinor);
   const settings = await getSettings();
   const quote = quoteDelivery({
     settings,
@@ -209,7 +236,18 @@ export async function POST(req: NextRequest) {
         id: orderId,
         createdAt: nowIso,
         updatedAt: nowIso,
+        /*
+         * An order typed in here is its own source. It is not a POS sale: the
+         * till is a different flow with its own payment confirmation, and
+         * using the POS channel would have reported these orders as counter takings
+         * in the POS summary and the "Store sales" filter.
+         */
         channel: "admin",
+        source: {
+          kind: "admin",
+          by: session.email || session.name || "admin",
+          at: nowIso,
+        },
         customer: {
           name,
           phone,
@@ -219,7 +257,7 @@ export async function POST(req: NextRequest) {
           city: fulfilment === "delivery" && zone === "lagos" ? text(customer.city, 80) : "",
           notes: text(customer.notes, 500),
         },
-        items: resolved,
+        items: resolved.map((item, index) => ({ ...item, unitPrice: minorToNaira(priced.unitPricesMinor[index]) })),
         fulfilment,
         zone,
         subtotal,
@@ -244,6 +282,27 @@ export async function POST(req: NextRequest) {
       return Promise.resolve(order);
     },
   });
+
+  /*
+   * The hold was taken by placeOrder, which writes its ledger entry as
+   * "website_order". Relabel that entry for this order so the inventory history
+   * does not report an admin-entered order as a website sale.
+   *
+   * Only the label moves: the quantity, before/after and claim key written by
+   * the reservation are left exactly as they are, so the stock math and the
+   * crash-recovery markers are untouched. If this update fails the order still
+   * exists and is correct — the history merely keeps the generic label, which is
+   * why the result is not allowed to change the response.
+   */
+  if (placed.ok) {
+    await db
+      .collection(COLLECTIONS.MOVEMENTS)
+      .updateMany(
+        { reference: placed.order.id, source: "website_order" },
+        { $set: { source: "admin_order", reason: `Held for admin-entered order ${placed.order.id}` } }
+      )
+      .catch(() => undefined);
+  }
 
   if (!placed.ok) {
     const message =

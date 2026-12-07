@@ -4,6 +4,7 @@ import { getAdminSession } from "@/lib/auth";
 import { getOrder } from "@/lib/db";
 import { naira } from "@/lib/format";
 import { STATUS_LABEL } from "@/lib/status";
+import { effectivePaymentMethod, paymentMethodLabel } from "@/lib/payment-methods";
 import InvoiceToolbar from "./InvoiceToolbar";
 
 export const dynamic = "force-dynamic";
@@ -121,9 +122,20 @@ export default async function InvoicePage({
             </p>
             <p className="mt-2 text-xs text-stone-500">Payment</p>
             <p className="text-stone-800">
-              {order.payment.method === "paystack" ? "Paystack" : "Bank transfer"} ·{" "}
-              {order.payment.status}
+              {paymentMethodLabel(effectivePaymentMethod(order))} · {order.payment.status}
             </p>
+            {order.payment.confirmation && (
+              /*
+               * Said plainly on the printed page: a person confirmed this, a
+               * payment processor did not. The two must never look alike.
+               */
+              <p className="mt-1 text-xs text-stone-500">
+                Confirmed by staff ({paymentMethodLabel(order.payment.confirmation.method)})
+                {order.payment.confirmation.reference
+                  ? ` · ref ${order.payment.confirmation.reference}`
+                  : ""}
+              </p>
+            )}
             <p className="mt-2 text-xs text-stone-500">Order status</p>
             <p className="text-stone-800">{statusLabel}</p>
           </div>

@@ -1,10 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Plus, X } from "lucide-react";
 import { naira } from "@/lib/format";
 import { validateCustomerPhone } from "@/lib/customer-phone";
+import { formatLinePrice, formatMinor, sumLinesMinor } from "@/lib/payment-methods";
 
 /*
  * Add New Order — Admin only.
@@ -41,14 +43,13 @@ export default function AddOrderButton({ items, canCreate }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [createdOrderId, setCreatedOrderId] = useState("");
-  const [createdPaymentMethod, setCreatedPaymentMethod] = useState<"bank" | "paystack" | "">("");
+  const [createdId, setCreatedId] = useState("");
 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [fulfilment, setFulfilment] = useState<"pickup" | "delivery">("pickup");
-  const [paymentMethod, setPaymentMethod] = useState<"bank" | "paystack">("bank");
+  const [paymentMethod, setPaymentMethod] = useState<"bank" | "card" | "paystack">("bank");
   const [state, setState] = useState<"Lagos" | "Outside Lagos">("Lagos");
   const [city, setCity] = useState("");
   const [address, setAddress] = useState("");
@@ -71,18 +72,15 @@ export default function AddOrderButton({ items, canCreate }: Props) {
     return items.filter((item) => item.label.toLocaleLowerCase().includes(query)).slice(0, 8);
   }, [picker, items]);
 
-  const total = lines.reduce((sum, line) => {
-    const item = byKey.get(line.key);
-    const qty = Number(line.qty);
-    return sum + (item && Number.isFinite(qty) ? item.price * qty : 0);
-  }, 0);
+  const priced = sumLinesMinor(lines.map((line) => ({
+    unitPrice: byKey.get(line.key)?.price,
+    qty: line.qty,
+  })));
 
   function reset() {
     setOpen(false);
     setError("");
     setSuccess("");
-    setCreatedOrderId("");
-    setCreatedPaymentMethod("");
     setName(""); setPhone(""); setEmail("");
     setFulfilment("pickup"); setPaymentMethod("bank");
     setState("Lagos"); setCity(""); setAddress(""); setNotes("");
@@ -105,6 +103,10 @@ export default function AddOrderButton({ items, canCreate }: Props) {
       return;
     }
 
+    if (!priced.ok) {
+      setError(priced.error);
+      return;
+    }
     setBusy(true);
     try {
       const response = await fetch("/api/admin/orders/create", {
@@ -137,13 +139,18 @@ export default function AddOrderButton({ items, canCreate }: Props) {
         return;
       }
       const id = data?.order?.id;
-      setCreatedOrderId(typeof id === "string" ? id : "");
-      setCreatedPaymentMethod(paymentMethod);
-      setSuccess(id ? `Order ${id} created with payment pending.` : "Order created with payment pending.");
+      const total = data?.order?.total;
+      setSuccess(
+        id
+          ? `Order ${id} created${typeof total === "number" ? ` for ${naira(total)}` : ""}. ` +
+            "It is unpaid until you confirm the money on the order page — the stock hold expires in 30 minutes."
+          : "Order created."
+      );
       /*
        * A fresh key for the next order, but keep the panel open so the id can
        * be read and copied.
        */
+      setCreatedId(id || "");
       setRequestKey(crypto.randomUUID());
       setLines([]);
       router.refresh();
@@ -160,7 +167,7 @@ export default function AddOrderButton({ items, canCreate }: Props) {
     return (
       <button
         type="button"
-        onClick={() => { setOpen(true); setSuccess(""); setCreatedOrderId(""); }}
+        onClick={() => { setOpen(true); setSuccess(""); }}
         className="inline-flex items-center gap-2 rounded-xl bg-[#ff8200] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#e87700]"
       >
         <Plus className="h-4 w-4" />
@@ -180,7 +187,8 @@ export default function AddOrderButton({ items, canCreate }: Props) {
           <div>
             <h2 id="new-order-title" className="font-display text-lg text-cocoa-800">Add New Order</h2>
             <p className="mt-0.5 text-xs text-stone-500">
-              Entered by an Admin. Stock is held the same way a website order holds it.
+              Entered by an Admin. The order is recorded as an <strong>admin entry</strong>, not a
+              POS sale, and stock is held for 30 minutes like a website order.
             </p>
           </div>
           <button type="button" onClick={reset} className="rounded-lg p-1 text-stone-400 hover:bg-stone-100" aria-label="Close">
@@ -193,21 +201,15 @@ export default function AddOrderButton({ items, canCreate }: Props) {
             <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">{error}</p>
           )}
           {success && (
-            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-900">
+            <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
               <p>{success}</p>
-              {createdOrderId && (
-                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <a className="font-semibold underline" href={`/admin/orders/${encodeURIComponent(createdOrderId)}`}>
-                    Open order and payment status
-                  </a>
-                  {createdPaymentMethod === "paystack" ? (
-                    <a className="font-semibold underline" href={`/pay/paystack/${encodeURIComponent(createdOrderId)}`} target="_blank" rel="noreferrer">
-                      Open customer Paystack payment page
-                    </a>
-                  ) : (
-                    <span className="text-xs">After the transfer arrives, open the order to record its reference. The stock hold expires after 30 minutes.</span>
-                  )}
-                </div>
+              {createdId && (
+                <Link
+                  href={`/admin/orders/${encodeURIComponent(createdId)}`}
+                  className="mt-1 inline-block font-semibold text-emerald-900 underline"
+                >
+                  Open the order to confirm payment
+                </Link>
               )}
             </div>
           )}
@@ -231,9 +233,10 @@ export default function AddOrderButton({ items, canCreate }: Props) {
             </label>
             <label className="block text-xs font-medium text-stone-600">
               Payment method <span className="text-red-600">*</span>
-              <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as "bank" | "paystack")}
+              <select value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value as "bank" | "card" | "paystack")}
                 className="mt-1 block w-full rounded-xl border border-stone-200 bg-[#fafafa] px-3 py-2.5 text-sm outline-none focus:border-orange-500">
                 <option value="bank">Bank transfer</option>
+                <option value="card">Card / POS</option>
                 <option value="paystack">Paystack</option>
               </select>
             </label>
@@ -304,7 +307,7 @@ export default function AddOrderButton({ items, canCreate }: Props) {
                         className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-orange-50"
                       >
                         <span className="truncate text-cocoa-800">{item.label}</span>
-                        <span className="shrink-0 text-xs text-stone-500">{naira(item.price)} · {item.stock} left</span>
+                        <span className="shrink-0 text-xs text-stone-500">{formatLinePrice(item.price)} · {item.stock} left</span>
                       </button>
                     </li>
                   ))}
@@ -326,7 +329,6 @@ export default function AddOrderButton({ items, canCreate }: Props) {
                   {lines.map((line) => {
                     const item = byKey.get(line.key);
                     if (!item) return null;
-                    const qty = Number(line.qty);
                     return (
                       <tr key={line.key}>
                         <td className="py-2 pr-2 text-cocoa-800">
@@ -344,7 +346,7 @@ export default function AddOrderButton({ items, canCreate }: Props) {
                           />
                         </td>
                         <td className="py-2 text-right tabular-nums text-stone-600">
-                          {Number.isFinite(qty) ? naira(item.price * qty) : "—"}
+                          {formatLinePrice(item.price, line.qty)}
                         </td>
                         <td className="py-2 text-right">
                           <button type="button" onClick={() => setLines((current) => current.filter((entry) => entry.key !== line.key))}
@@ -360,7 +362,7 @@ export default function AddOrderButton({ items, canCreate }: Props) {
             )}
 
             <p className="mt-2 text-right text-sm text-stone-600">
-              Goods subtotal <strong className="text-cocoa-800">{naira(total)}</strong>
+              Goods subtotal <strong className="text-cocoa-800">{priced.ok ? formatMinor(priced.subtotalMinor) : "—"}</strong>
               <span className="ml-1 text-xs text-stone-400">before delivery</span>
             </p>
           </div>
@@ -370,7 +372,7 @@ export default function AddOrderButton({ items, canCreate }: Props) {
           <button type="button" onClick={reset} className="rounded-xl border border-stone-200 px-4 py-2.5 text-sm font-medium text-cocoa-800 hover:border-orange-300">
             Cancel
           </button>
-          <button type="submit" disabled={busy}
+          <button type="submit" disabled={busy || !priced.ok}
             className="rounded-xl bg-[#ff8200] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40">
             {busy ? "Creating…" : "Create order"}
           </button>

@@ -3,6 +3,7 @@ import { getAdminSession } from "@/lib/auth";
 import { isAdminRole } from "@/lib/admin-staff";
 import { getOrder } from "@/lib/db";
 import { getDb } from "@/lib/mongo";
+import { nairaToMinor, isInstorePaymentMethod } from "@/lib/payment-methods";
 import { confirmManualBankTransfer } from "@/lib/payments/manual-bank";
 
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function POST(
   const session = await getAdminSession();
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   if (!isAdminRole(session.role)) {
-    return NextResponse.json({ error: "Only an Admin can confirm a bank transfer." }, { status: 403 });
+    return NextResponse.json({ error: "Only an Admin can confirm a manual payment." }, { status: 403 });
   }
 
   const { id } = await params;
@@ -30,14 +31,16 @@ export async function POST(
   const input = body as Record<string, unknown>;
   if (input.confirmedReceived !== true) {
     return NextResponse.json(
-      { error: "Confirm that the transfer appears in the business bank account before continuing." },
+      { error: "Confirm that the transfer was received or the terminal approved the full amount before continuing." },
       { status: 400 }
     );
   }
 
   const reference = typeof input.reference === "string" ? input.reference.trim() : "";
-  const amountNaira = Number(input.amountNaira);
-  if (!Number.isSafeInteger(amountNaira) || amountNaira < 0) {
+  const method = input.method === undefined ? "bank" : input.method;
+  if (!isInstorePaymentMethod(method)) return NextResponse.json({ error: "Only bank transfer and card are accepted." }, { status: 400 });
+  const amountMinor = nairaToMinor(input.amountNaira);
+  if (amountMinor === null) {
     return NextResponse.json({ error: "Enter the exact amount received in naira." }, { status: 400 });
   }
 
@@ -45,7 +48,8 @@ export async function POST(
   const confirmation = await confirmManualBankTransfer(db, {
     orderId: id,
     reference,
-    amountMinor: amountNaira * 100,
+    amountMinor,
+    method,
     actor: session.email || session.name || session.staffId,
   });
   if (!confirmation.ok) {

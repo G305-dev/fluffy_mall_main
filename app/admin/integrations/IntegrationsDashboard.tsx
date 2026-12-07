@@ -28,14 +28,14 @@ type Integration = {
 
 const integrations: Integration[] = [
   {
-    name: "Bank transfers",
-    description: "Accept and reconcile customer bank transfers.",
+    name: "In-store payments",
+    description: "Take bank transfers and card payments at the till. The store is cashless.",
     connected: true,
     icon: Building2,
     tone: "bg-emerald-50 text-emerald-600",
     details: [
-      ["Payment method", "Bank transfer"],
-      ["Order handling", "Manual verification"],
+      ["Payment methods", "Bank transfer, Card / POS"],
+      ["Order handling", "Staff confirmation with a transaction reference"],
     ],
   },
   {

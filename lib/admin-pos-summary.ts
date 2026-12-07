@@ -1,4 +1,5 @@
 import type { Order } from "@/lib/types";
+import { isPointOfSale } from "@/lib/order-source";
 
 export type PosSummary = {
   salesToday: number;
@@ -29,8 +30,12 @@ function dateKeyOffset(date: Date, offsetDays: number) {
 export function getPosSummary(orders: Order[], now: Date): PosSummary {
   const todayKey = lagosDateKey(now);
   const yesterdayKey = dateKeyOffset(now, -1);
+  /*
+   * Till takings only. An order an Admin typed in is a real sale but not a POS
+   * sale, and folding it in here would overstate what the shop counter took.
+   */
   const paidPosOrders = orders.filter((order) =>
-    order.channel === "pos" &&
+    isPointOfSale(order) &&
     order.payment.status === "paid" &&
     order.status !== "cancelled" &&
     order.status !== "refunded"

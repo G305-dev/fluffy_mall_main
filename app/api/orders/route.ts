@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getProducts, getSettings } from "@/lib/db";
+import { minorToNaira, sumLinesMinor } from "@/lib/payment-methods";
 import {
   DELIVERY_CITIES,
   quoteDelivery,
@@ -176,11 +177,18 @@ export async function POST(
     throw error;
   }
 
-  const subtotal = resolved.reduce(
-    (sum, item) =>
-      sum + item.unitPrice * item.qty,
-    0
+  /*
+   * Priced in integer kobo and converted once — see the note in the admin order
+   * route. Adding naira prices lets fractions drift, and the drift only shows
+   * up when something rounds the total.
+   */
+  const priced = sumLinesMinor(
+    resolved.map((item) => ({ unitPrice: item.unitPrice, qty: item.qty }))
   );
+  if (!priced.ok) {
+    return NextResponse.json({ error: priced.error }, { status: 400 });
+  }
+  const subtotal = minorToNaira(priced.subtotalMinor);
 
   const settings = await getSettings();
 
@@ -264,7 +272,7 @@ export async function POST(
           notes: String(customer.notes || "").trim(),
         },
 
-        items: resolved,
+        items: resolved.map((item, index) => ({ ...item, unitPrice: minorToNaira(priced.unitPricesMinor[index]) })),
         fulfilment,
         zone,
         subtotal,

@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Banknote, CheckCircle2, Clock3, ShoppingBag, XCircle } from "lucide-react";
+import { ReceiptText, CheckCircle2, Clock3, ShoppingBag, XCircle } from "lucide-react";
 import { naira } from "@/lib/format";
 import { cacheAdminOrders, readPendingSales, type OfflineSale } from "@/lib/offline-pos";
 import type { Order } from "@/lib/types";
 import OrdersTable, { type ChannelFilter, type StatusFilter } from "./OrdersTable";
 import AddOrderButton from "./AddOrderButton";
+import { paymentMethodLabel } from "@/lib/payment-methods";
 
 type Period = "7" | "30" | "90" | "all" | "custom";
 type Summary = {
@@ -433,7 +434,7 @@ export default function OrdersDashboard({
       value: naira(summary.revenue),
       number: summary.revenue,
       before: previous?.revenue,
-      icon: Banknote,
+      icon: ReceiptText,
       color: "bg-orange-50 text-orange-700",
     },
   ];
@@ -500,7 +501,7 @@ export default function OrdersDashboard({
                 <strong>{sale.summary.customerName || "Walk-in customer"}</strong>
                 <span className="mx-2">·</span>{new Date(sale.createdAt).toLocaleString("en-NG")}
                 <div className="mt-1 text-xs">{sale.summary.items.map((item) => `${item.qty} × ${item.name}`).join(", ")}</div>
-                <div className="mt-1 text-xs font-semibold">{naira(sale.summary.total)} · {sale.status === "needs_review" ? "Needs review after sync" : "Pending sync"}</div>
+                <div className="mt-1 text-xs font-semibold">{naira(sale.summary.total)} · {paymentMethodLabel(sale.body.paymentMethod)} · {sale.status === "needs_review" ? "Needs review after sync" : "Pending sync"}</div>
               </li>
             ))}
           </ul>

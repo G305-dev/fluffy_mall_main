@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
-import { Banknote, History, Package, RotateCcw, ScanBarcode, Search, X } from "lucide-react";
+import { History, Package, ReceiptText, RotateCcw, ScanBarcode, Search, X } from "lucide-react";
 import { categoryName } from "@/lib/categories";
 import { naira } from "@/lib/format";
 import { hasVariants } from "@/lib/product-availability";
@@ -102,7 +102,7 @@ export default function SalesDashboard({
         ].map((stat, index) => (
           <article key={stat.label} className="flex min-h-24 items-center gap-3 rounded-xl border border-stone-100 bg-white p-4">
             <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-orange-50 text-orange-600">
-              {index === 0 ? <Banknote size={19} /> : index === 3 ? <Package size={19} /> : <History size={19} />}
+              {index === 0 ? <ReceiptText size={19} /> : index === 3 ? <Package size={19} /> : <History size={19} />}
             </span>
             <span className="min-w-0">
               <span className="block text-xs text-stone-500">{stat.label}</span>

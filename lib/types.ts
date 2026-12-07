@@ -95,7 +95,17 @@ export type CartItem = {
 
 export type Fulfilment = "delivery" | "pickup";
 export type Zone = "lagos" | "outside";
-export type PayMethod = "paystack" | "bank" | "cash";
+/*
+ * How money arrives for an order.
+ *
+ *   paystack  charged on the website, verified by the processor
+ *   bank      bank transfer, in store or for a website order
+ *   card      card on the in-store POS terminal
+ *   cash      READ ONLY. Accepted before the store went cashless. No new
+ *             sale may be written with it; it is kept so historical orders
+ *             and old reports still read correctly.
+ */
+export type PayMethod = "paystack" | "bank" | "card" | "cash";
 export type PaymentStatus = "pending" | "paid" | "failed";
 
 export type OrderStatus =
@@ -141,8 +151,26 @@ export type Order = {
   pickupDiscount: number;
   total: number;
   status: OrderStatus;
-  /** Where the order was entered. Payment method is tracked separately. */
+  /*
+   * Where the order came from. This is the *source* of the order, and it is
+   * deliberately separate from the payment method.
+   *
+   *   website   placed by a signed-in customer on the storefront
+   *   pos       rung up at the in-store till
+   *   admin     typed in by an Admin (phone order, walk-in taken later, etc.)
+   *
+   * An admin order is not a POS sale and must not be counted as one: the POS
+   * summary and the "Store sales" filter both key on `channel === "pos"`.
+   * Orders written before `admin` existed fall back to `website`, which is
+   * what the reporting code already assumed.
+   */
   channel?: "website" | "pos" | "admin";
+  /** Set when an order was created from the admin screen. Audit trail. */
+  source?: {
+    kind: "admin";
+    by: string;
+    at: string;
+  };
   payment: {
     method: PayMethod;
     status: PaymentStatus;
@@ -153,6 +181,25 @@ export type Order = {
     needsReview?: boolean;
     refundedAt?: string;
     refundReference?: string;
+    /**
+     * Set when an Admin recorded money received outside Paystack.
+     * This is an audit record, not a second source of truth for `status`.
+     *
+     * `cash` is still in the union because orders confirmed before the store
+     * went cashless carry it, and those records must keep reading correctly.
+     * Nothing writes `cash` any more — the confirm-payment route and its form
+     * only offer bank transfer and card/POS.
+     */
+    confirmation?: {
+      by: string;
+      at: string;
+      method: "bank" | "cash" | "card";
+      amountReceived: number;
+      /** The same figure in integer kobo, so nothing downstream divides. */
+      amountReceivedMinor?: number;
+      reference: string;
+      note?: string;
+    };
   };
   customerNotified?: boolean;
   /** Set when a payment needs a staff decision (for example a late payment). */

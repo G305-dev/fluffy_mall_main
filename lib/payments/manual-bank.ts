@@ -1,3 +1,4 @@
+import { isInstorePaymentMethod, validatePaymentReference, compareManualPaymentMinor, orderTotalToMinor, type InstorePaymentMethod } from "@/lib/payment-methods";
 import { COLLECTIONS } from "@/lib/mongo";
 import { reconcileSuccessfulPayment, type PaymentEvent, type ReconcileResult } from "@/lib/payments/reconcile";
 import type { Db } from "mongodb";
@@ -27,13 +28,16 @@ export async function confirmManualBankTransfer(
     reference: string;
     amountMinor: number;
     actor: string;
+    method?: InstorePaymentMethod;
     now?: Date;
   }
 ): Promise<ManualBankConfirmation> {
-  const reference = input.reference.trim();
-  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{2,119}$/.test(reference)) {
-    return { ok: false, status: 400, error: "Enter a valid bank transfer reference." };
-  }
+  const method = input.method ?? "bank";
+  if (!isInstorePaymentMethod(method)) return { ok: false, status: 400, error: "Only bank transfer or card is accepted." };
+  const check = validatePaymentReference(input.reference);
+  if (!check.ok) return { ok: false, status: 400, error: check.error };
+  const reference = check.reference;
+  const kind = method === "bank" ? "manual_bank" : "manual_card";
   if (!input.actor.trim()) {
     return { ok: false, status: 400, error: "The confirming Admin could not be identified." };
   }
@@ -46,17 +50,13 @@ export async function confirmManualBankTransfer(
   if (order.channel !== "admin") {
     return { ok: false, status: 409, error: "Only Admin-entered orders can use this confirmation." };
   }
-  if (order.payment?.method !== "bank") {
-    return { ok: false, status: 409, error: "This order is not awaiting a bank transfer." };
+  if (order.payment?.method !== method) {
+    return { ok: false, status: 409, error: "This order is not awaiting the selected payment method." };
   }
 
-  const expectedMinor = Math.round(Number(order.total) * 100);
-  if (!Number.isSafeInteger(expectedMinor) || input.amountMinor !== expectedMinor) {
-    return {
-      ok: false,
-      status: 400,
-      error: `The amount received must exactly match the order total of ₦${Number(order.total).toLocaleString("en-NG")}.`,
-    };
+  const amount = compareManualPaymentMinor(input.amountMinor, orderTotalToMinor(order.total));
+  if (!amount.ok) {
+    return { ok: false, status: 400, error: `The amount received must exactly match the order total. ${amount.error}` };
   }
 
   const events = db.collection<PaymentEvent>(COLLECTIONS.PAYMENT_EVENTS);
@@ -64,7 +64,7 @@ export async function confirmManualBankTransfer(
   if (existing && existing.orderId !== input.orderId) {
     return { ok: false, status: 409, error: "That transfer reference is already recorded against another order." };
   }
-  if (existing && existing.kind !== "manual_bank") {
+  if (existing && existing.kind !== kind) {
     return { ok: false, status: 409, error: "That reference was already used by another payment workflow." };
   }
   if (order.payment.status !== "pending" && !(order.payment.status === "paid" && existing?.status === "done")) {
@@ -78,13 +78,22 @@ export async function confirmManualBankTransfer(
     reference,
     orderId: input.orderId,
     amountMinor: input.amountMinor,
-    kind: "manual_bank",
+    kind,
     actor: input.actor.trim().slice(0, 160),
     now: input.now,
   });
 
   if (result.outcome === "reference_conflict") {
     return { ok: false, status: 409, error: result.note };
+  }
+  if ((result.outcome === "paid" || result.outcome === "needs_review") && !result.alreadyProcessed) {
+    await db.collection(COLLECTIONS.ORDERS).updateOne(
+      { id: input.orderId },
+      { $set: { "payment.confirmation": {
+        by: input.actor.trim().slice(0, 160), at: (input.now || new Date()).toISOString(), method,
+        amountReceived: input.amountMinor / 100, amountReceivedMinor: input.amountMinor, reference,
+      } } }
+    );
   }
   return { ok: true, result };
 }

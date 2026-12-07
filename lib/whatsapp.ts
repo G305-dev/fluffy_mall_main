@@ -83,7 +83,14 @@ ${
     : ""
 }Delivery: ${naira(order.deliveryFee)}
 Total: ${naira(order.total)}
-Payment: Paystack (${order.payment.status})
+Payment: ${
+  /*
+   * The label follows the method recorded on the order. It used to say
+   * "Paystack" for every order, which mislabelled a bank transfer — the same
+   * kind of mistake this round is fixing between source and payment.
+   */
+  order.payment.method === "paystack" ? "Paystack" : "Bank transfer"
+} (${order.payment.status})
 ${fulfilment}
 
 Name: ${order.customer.name}

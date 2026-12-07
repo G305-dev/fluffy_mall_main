@@ -26,6 +26,14 @@ export type MovementSource =
   | "adjustment"
   | "pos_sale"
   | "website_order"
+  /*
+   * Units held for an order that an Admin entered. The hold itself goes through
+   * exactly the same placeOrder path as a website basket, which is why it is
+   * written as `website_order` and then relabelled at creation — the quantity,
+   * before/after and claim key are untouched. Without this the inventory
+   * history would tell staff a phone order was a website sale.
+   */
+  | "admin_order"
   | "import"
   | "reservation_release"
   | "restock";

@@ -1,5 +1,6 @@
 import { getOrder } from "@/lib/db";
 import { notFound } from "next/navigation";
+import { paymentMethodLabel, effectivePaymentMethod, displayPaymentReference } from "@/lib/payment-methods";
 import { naira } from "@/lib/format";
 import StatusBadge from "@/components/StatusBadge";
 import { orderWaHref } from "@/lib/whatsapp";
@@ -128,18 +129,19 @@ export default async function AdminOrderDetail({
       </ul>
 
       <p className="mt-3 break-words text-xs text-cocoa-700">
-        Payment: {order.payment.method} ·{" "}
+        Payment: {paymentMethodLabel(effectivePaymentMethod(order))} ·{" "}
         {order.payment.status}
-        {order.payment.reference
-          ? ` · ref ${order.payment.reference}`
+        {displayPaymentReference(order)
+          ? ` · ref ${displayPaymentReference(order)}`
           : ""}
       </p>
 
+      {order.payment.confirmation && <p className="mt-1 text-xs text-stone-500">Confirmed by staff · {order.payment.confirmation.by}</p>}
       {session && isAdminRole(session.role) &&
         order.channel === "admin" &&
-        order.payment.method === "bank" &&
+        (order.payment.method === "bank" || order.payment.method === "card") &&
         order.payment.status === "pending" &&
-        <ConfirmBankTransfer orderId={order.id} total={order.total} />}
+        <ConfirmBankTransfer orderId={order.id} total={order.total} method={order.payment.method} />}
 
       <OrderActions
         id={order.id}
