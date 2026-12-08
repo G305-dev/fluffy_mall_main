@@ -8,6 +8,7 @@ import { naira } from "@/lib/format";
 import { sumLinesMinor, minorToNaira, minorToDecimal, nairaToMinor, compareManualPaymentMinor, validatePaymentReference, isInstorePaymentMethod, paymentMethodLabel, formatLinePrice } from "@/lib/payment-methods";
 import { validateCustomerPhone } from "@/lib/customer-phone";
 import { categoryName } from "@/lib/categories";
+import { heldCarts, restoreLines, MAX_HELD, type Basket, type HeldSale } from "@/lib/held-pos-sales";
 import type { PosCatalogItem } from "@/lib/pos-catalog";
 import {
   cachePosCatalog,
@@ -22,16 +23,19 @@ import {
 
 const PENDING_SALE_KEY = "fluffy_pos_pending_sale_v1";
 type OnlinePendingSale = { key: string; body: string };
+type HoldAction = { action: "hold" } | { action: "resume" | "discard"; id: string };
 type CartLine = { item: PosCatalogItem; qty: number };
 type InstallPrompt = Event & { prompt: () => Promise<void>; userChoice: Promise<{ outcome: "accepted" | "dismissed" }> };
 
 export default function PosWorkspace({
   items: initialItems,
   staffName,
+  cashierId,
   greeting,
 }: {
   items: PosCatalogItem[];
   staffName: string;
+  cashierId: string;
   greeting: string;
 }) {
   const router = useRouter();
@@ -59,6 +63,82 @@ export default function PosWorkspace({
   const [error, setError] = useState("");
   const [pendingSale, setPendingSale] = useState<OnlinePendingSale | null>(null);
   const [receipt, setReceipt] = useState<{ id: string; total: number } | null>(null);
+
+  const [holds, setHolds] = useState<HeldSale[]>([]);
+  const [holdCount, setHoldCount] = useState(0);
+  const [holdBusy, setHoldBusy] = useState(false);
+  const [holdNotice, setHoldNotice] = useState("");
+  const holdLock = useRef(false);
+  const holdBroadcast = useRef<BroadcastChannel | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    async function reload() {
+      try {
+        const saved = await heldCarts(cashierId, { action: "list" });
+        if (live) { setHolds(saved.sales); setHoldCount(saved.count); }
+      } catch {
+        if (live) setHoldNotice("Held sales could not be loaded on this till.");
+      }
+    }
+    const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("fluffy-pos-holds");
+    holdBroadcast.current = channel;
+    if (channel) channel.onmessage = reload;
+    window.addEventListener("focus", reload);
+    void reload();
+    return () => {
+      live = false;
+      window.removeEventListener("focus", reload);
+      holdBroadcast.current = null;
+      channel?.close();
+    };
+  }, [cashierId]);
+
+  const holdBlocked = holdBusy || submitting || !!pendingSale || !cashierId;
+  const shortLine = cart.find(line => line.qty > line.item.stock);
+  async function changeHold(command: HoldAction) {
+    const { action } = command;
+    if (holdLock.current || holdBlocked) return;
+    if (action === "discard" && !window.confirm("Discard this held sale?")) return;
+    if (action === "resume" && !cart.length && (customerName || customerPhone || amountReceived || paymentReference)
+        && !window.confirm("Replace the details on this empty checkout with the held customer's details?")) return;
+    holdLock.current = true;
+    setHoldBusy(true);
+    const basket: Basket = {
+      lines: cart, name: customerName, phone: customerPhone, method: paymentMethod,
+      reference: paymentReference, amount: amountReceived,
+    };
+    try {
+      const saved = await heldCarts(cashierId, action === "hold" ? { action, basket } :
+        action === "resume" ? { action, id: command.id, swap: cart.length ? basket : undefined } : { action, id: command.id });
+      setHolds(saved.sales);
+      setHoldCount(saved.count);
+      if (action !== "discard") {
+        resetSaleForm();
+        setReceipt(null);
+        setError("");
+      }
+      if (saved.resumed) {
+        const draft = saved.resumed;
+        const restored = restoreLines(draft, items);
+        setCart(restored.lines);
+        setCustomerName(draft.name);
+        setCustomerPhone(draft.phone);
+        setPaymentMethod(draft.method);
+        setPaymentReference(draft.reference);
+        setAmountReceived(draft.amount);
+        setHoldNotice(restored.priceChanged ? "Sale resumed. A price changed; check the total before confirming payment." : "Sale resumed. Confirm payment when ready.");
+      } else {
+        setHoldNotice(action === "hold" ? "Sale held. Checkout is ready for the next customer." : "Held sale discarded.");
+      }
+      holdBroadcast.current?.postMessage("changed");
+    } catch (error) {
+      setHoldNotice(error instanceof Error ? error.message : "Could not update held sales.");
+    } finally {
+      holdLock.current = false;
+      setHoldBusy(false);
+    }
+  }
 
   useEffect(() => { queueCountRef.current = queuedSales.length; }, [queuedSales.length]);
 
@@ -257,8 +337,8 @@ export default function PosWorkspace({
     setConfirmedReceived(false);
     setCart((current) => current.flatMap((line) => {
       if (line.item.key !== key) return [line];
-      const qty = line.qty + amount;
-      return qty <= 0 ? [] : [{ ...line, qty: Math.min(qty, line.item.stock) }];
+      const qty = Math.min(line.qty + amount, line.item.stock);
+      return qty <= 0 ? [] : [{ ...line, qty }];
     }));
   }
 
@@ -295,7 +375,7 @@ export default function PosWorkspace({
   }
 
   async function completeSale() {
-    if (pendingSale || submitting || !cart.length) return;
+    if (pendingSale || submitting || holdLock.current || shortLine || !cart.length) return;
     const phone = validateCustomerPhone(customerPhone);
     if (!phone.ok) { setPhoneError(phone.error); setError(""); return; }
     setPhoneError("");
@@ -421,7 +501,7 @@ export default function PosWorkspace({
         {!receipt.id.startsWith("OFFLINE-") && <a href={`/admin/orders/${encodeURIComponent(receipt.id)}`} className="rounded-lg border border-emerald-300 px-3 py-2 text-sm font-semibold text-emerald-900 hover:bg-white">View order</a>}
       </section>}
 
-      <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1.65fr)_minmax(21rem,0.85fr)]">
+      <fieldset disabled={holdBusy} className="grid min-w-0 items-start gap-4 2xl:grid-cols-[minmax(0,1.65fr)_minmax(21rem,0.85fr)]">
         <section className="min-w-0 overflow-hidden rounded-xl border border-stone-200 bg-white">
           <div className="grid min-h-[26rem] lg:grid-cols-[minmax(10rem,0.7fr)_minmax(0,2fr)]">
             <nav aria-label="Product categories" className="border-b border-stone-100 p-2 lg:border-b-0 lg:border-r">
@@ -456,6 +536,29 @@ export default function PosWorkspace({
 
         <section className="min-w-0 rounded-xl border border-stone-200 bg-white p-4 sm:p-5">
           <div className="flex items-center gap-2"><ShoppingCart size={18} className="text-orange-600" aria-hidden="true" /><h2 className="font-display text-lg text-cocoa-800">Current sale</h2><span className="ml-auto rounded-full bg-stone-100 px-2.5 py-1 text-xs text-stone-600">{cart.reduce((sum, line) => sum + line.qty, 0)} units</span></div>
+          <div className="mt-3 space-y-2 rounded-lg border border-stone-200 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">Held sales ({holdCount}/{MAX_HELD})</h3>
+              <button type="button" disabled={holdBlocked || !cart.length || holdCount >= MAX_HELD}
+                onClick={() => void changeHold({ action: "hold" })}
+                className="rounded-lg border px-3 py-1.5 text-sm font-semibold disabled:opacity-40">Hold sale</button>
+            </div>
+            {holdCount === MAX_HELD && <p className="text-xs">All three places are in use.</p>}
+            {holds.map(({ id, at, basket }) => (
+              <div key={id} className="flex flex-wrap items-center gap-2 border-t pt-2 text-sm">
+                <div className="min-w-0 flex-1">
+                  <strong>{basket.name || "Walk-in customer"}</strong>
+                  <p className="text-xs text-stone-600">{new Date(at).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit"})} · {basket.lines.map(({item, qty}) => `${qty} × ${item.name}${item.variantName ? " (" + item.variantName + ")" : ""}`).join(", ")}</p>
+                </div>
+                <button type="button" disabled={holdBlocked} onClick={() => void changeHold({ action: "resume", id })}
+                  className="rounded-lg border px-2 py-1 font-semibold disabled:opacity-40">{cart.length ? "Swap with current sale" : "Resume sale"}</button>
+                <button type="button" disabled={holdBlocked} onClick={() => void changeHold({ action: "discard", id })}
+                  className="px-2 py-1 text-stone-600">Discard</button>
+              </div>
+            ))}
+            {holdNotice && <p role="status" className="text-xs">{holdNotice}</p>}
+          </div>
+          {shortLine && <p role="alert" className="mt-2 text-sm text-red-700">{shortLine.item.name}: {shortLine.item.stock} available. Reduce the quantity or remove the item.</p>}
           {cart.length === 0 ? <p className="mt-4 rounded-xl bg-stone-50 p-4 text-sm text-stone-500">Add products to begin a sale.</p> : <div className="mt-3 divide-y divide-stone-100">{cart.map(({ item, qty }) => <div key={item.key} className="flex items-center gap-2 py-3"><div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-cocoa-800">{item.name}</p>{item.variantName && <p className="truncate text-xs text-stone-500">{item.variantName}</p>}<p className="mt-1 text-xs text-stone-500">{formatLinePrice(item.price)} each</p></div><div className="flex items-center gap-1"><button type="button" onClick={() => changeQuantity(item.key, -1)} aria-label={`Decrease ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50"><Minus size={14} aria-hidden="true" /></button><span className="w-7 text-center text-sm font-semibold">{qty}</span><button type="button" onClick={() => changeQuantity(item.key, 1)} disabled={qty >= item.stock} aria-label={`Increase ${item.name} quantity`} className="rounded-lg border border-stone-200 p-1.5 text-stone-600 hover:bg-stone-50 disabled:opacity-40"><Plus size={14} aria-hidden="true" /></button><button type="button" onClick={() => changeQuantity(item.key, -qty)} aria-label={`Remove ${item.name}`} className="ml-1 rounded-lg p-1.5 text-stone-400 hover:bg-red-50 hover:text-red-700"><Trash2 size={15} aria-hidden="true" /></button></div><p className="w-20 text-right text-sm font-semibold text-cocoa-800">{formatLinePrice(item.price, qty)}</p></div>)}</div>}
           <div className="mt-3 space-y-3 border-t border-stone-200 pt-4">
             <label className="block text-xs font-medium text-stone-600">Customer name <span className="font-normal text-stone-400">(optional)</span><input value={customerName} onChange={(event) => setCustomerName(event.target.value)} maxLength={100} className="mt-1.5 w-full rounded-lg border border-stone-200 px-3 py-2 text-sm outline-none focus:border-orange-400" placeholder="Walk-in customer" /></label>
@@ -468,11 +571,11 @@ export default function PosWorkspace({
             <div className="flex items-center justify-between border-t border-stone-100 pt-3"><span className="font-semibold text-cocoa-800">Total</span><span className="text-xl font-bold text-cocoa-800">{priced.ok ? naira(subtotal) : "Invalid price"}</span></div>
             <label className="flex items-start gap-2 text-xs leading-relaxed text-stone-600"><input type="checkbox" checked={confirmedReceived} onChange={(event) => setConfirmedReceived(event.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-orange-600" /><span>{paymentMethod === "card" ? "I checked the terminal and confirm the exact amount was approved." : "I checked the business bank account and confirm the exact amount arrived."}</span></label>
             {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-            <button type="button" onClick={() => void completeSale()} disabled={!priced.ok || !cart.length || !confirmedReceived || !amountCheck.ok || !referenceCheck.ok || !customerPhone.trim() || submitting || !!pendingSale} className="w-full rounded-xl bg-[#ff8200] px-4 py-3 text-sm font-bold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40">{submitting ? "Completing sale…" : !isOnline ? "Save offline sale" : "Confirm payment & complete sale"}</button>
+            <button type="button" onClick={() => void completeSale()} disabled={!priced.ok || !!shortLine || holdBusy || !cart.length || !confirmedReceived || !amountCheck.ok || !referenceCheck.ok || !customerPhone.trim() || submitting || !!pendingSale} className="w-full rounded-xl bg-[#ff8200] px-4 py-3 text-sm font-bold text-white hover:bg-[#e87700] disabled:cursor-not-allowed disabled:opacity-40">{submitting ? "Completing sale…" : !isOnline ? "Save offline sale" : "Confirm payment & complete sale"}</button>
             <p className="text-center text-[11px] leading-relaxed text-stone-400">{isOnline ? "Stock is updated by the server when the sale completes." : "This desktop saves the sale locally. Server stock changes after the sale syncs online."}</p>
           </div>
         </section>
-      </div>
+      </fieldset>
     </div>
   );
 }

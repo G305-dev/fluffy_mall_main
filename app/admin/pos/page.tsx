@@ -18,6 +18,7 @@ export default async function AdminPosPage() {
     <PosWorkspace
       items={toPosCatalogItems(products)}
       staffName={staff?.name || "there"}
+      cashierId={staff?.staffId || ""}
       greeting={greeting}
     />
   );
